@@ -34,7 +34,7 @@ export function examine(pool,addresses,result){
  const mintX=pk(pair.token_x_mint),mintY=pk(pair.token_y_mint);
  const expected=indexes.map(index=>({index,address:binAddress(pool,index)}));
  const required=[...new Set([pool,bitmap,mintX,mintY,...expected.map(x=>x.address)])];
- assert(required.length<=100,'SINGLE_SLOT_ACCOUNT_LIMIT');
+ assert(required.length<=400,'SNAPSHOT_ACCOUNT_LIMIT');
  const arrays=[];
  for(const e of expected){
   const a=map.get(e.address);if(!a)continue;
@@ -43,5 +43,7 @@ export function examine(pool,addresses,result){
   arrays.push({...e,version,bins:ba.bins.map((b,i)=>decodeMarketBin(b,e.index*70+i,version))});
  }
  const complete=map.has(bitmap)&&!!map.get(mintX)&&!!map.get(mintY)&&expected.length===arrays.length;
- return {required,complete,report:{pool,slot:result.context.slot,idlBlob:IDL_BLOB,mintX,mintY,decimalsX:map.get(mintX)?mint(map.get(mintX)):null,decimalsY:map.get(mintY)?mint(map.get(mintY)):null,activeId:int(pair.active_id),binStep:int(pair.bin_step),feeState:feeState(pair),expected:expected.length,decoded:arrays.length,arrays,scope:'BITMAP_MARKED_ARRAYS_ONLY',exactReplayReady:false}};
+ const chunkSlots=Array.isArray(result.chunkSlots)?result.chunkSlots:null;
+ const multiSlot=chunkSlots&&new Set(chunkSlots).size>1;
+ return {required,complete,report:{pool,slot:result.context.slot,idlBlob:IDL_BLOB,mintX,mintY,decimalsX:map.get(mintX)?mint(map.get(mintX)):null,decimalsY:map.get(mintY)?mint(map.get(mintY)):null,activeId:int(pair.active_id),binStep:int(pair.bin_step),feeState:feeState(pair),expected:expected.length,decoded:arrays.length,arrays,scope:multiSlot?'BITMAP_MARKED_ARRAYS_CHUNKED_SLOTS':'BITMAP_MARKED_ARRAYS_ONLY',...(multiSlot?{slotRange:[Math.min(...chunkSlots),Math.max(...chunkSlots)]}:{}),exactReplayReady:false}};
 }

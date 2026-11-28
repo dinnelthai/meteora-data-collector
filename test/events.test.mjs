@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {PublicKey} from '@solana/web3.js';
 import bs58 from 'bs58';
 import {IDL,PROGRAM,feeState} from '../src/protocol.mjs';
-import {decodeTransaction,normalize,collapseTwin,instructionKind,DECODER_VERSION} from '../src/events.mjs';
+import {decodeTransaction,normalize,collapseTwin,collapseClaimFeeTwin,instructionKind,DECODER_VERSION} from '../src/events.mjs';
 import {openDb,pack,hash} from '../src/core.mjs';
 import {decodePending,redecode} from '../src/decode-lane.mjs';
 const pool=new PublicKey(Buffer.alloc(32,2)).toBase58(),actor=new PublicKey(Buffer.alloc(32,3)).toBase58();
@@ -66,11 +66,21 @@ test('IDL remove-all, claim and position calls are classified; unknown pool inst
 });
 test('known but unmodeled pool instruction does not look like clean decoded activity',()=>{
  const {tx,block}=fixture();
- tx.transaction.message.instructions.push({programIdIndex:2,accounts:[0],data:bs58.encode(Buffer.from(IDL.instructions.find(x=>x.name==='place_limit_order').discriminator))});
+ tx.transaction.message.instructions.push({programIdIndex:2,accounts:[0],data:bs58.encode(Buffer.from(IDL.instructions.find(x=>x.name==='set_pair_status').discriminator))});
  const r=decodeTransaction(pool,signature,tx,block);
  assert.equal(r.status,'PARTIAL');
- assert.deepEqual(r.unmodeledInstructions,['place_limit_order']);
+ assert.deepEqual(r.unmodeledInstructions,['set_pair_status']);
  assert.equal(r.decoderVersion,DECODER_VERSION);
+});
+test('ClaimFee and ClaimFee2 twin events collapse cleanly and DLMM v2 instructions classify',()=>{
+ const cf1={...normalize({name:'ClaimFee',data:{lb_pair:pool,position:actor,owner:actor,fee_x:100n,fee_y:200n}},pool),source:'CPI',outerIndex:0};
+ const cf2={...normalize({name:'ClaimFee2',data:{lb_pair:pool,position:actor,owner:actor,fee_x:100n,fee_y:200n,active_bin_id:-5}},pool),source:'CPI',outerIndex:0};
+ assert.deepEqual(collapseClaimFeeTwin([cf1,cf2],1),[cf2]);
+ assert.equal(cf2.activeBinId,-5);
+ assert.equal(instructionKind('place_limit_order'),'PlaceLimitOrderEvt');
+ assert.equal(instructionKind('cancel_limit_order'),'CancelLimitOrderEvt');
+ assert.equal(instructionKind('increase_position_length2'),'IncreasePositionLength');
+ assert.equal(instructionKind('decrease_position_length'),'DecreasePositionLength');
 });
 test('offline re-decode preserves prior evidence, metrics and report history; idempotent repeat',()=>{
  const db=openDb(':memory:');try{
