@@ -1,11 +1,12 @@
 import json
 import tempfile
+import sqlite3
 import unittest
 from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 from export import SCHEMAS,file_sha
-from sync import sync_revision,manifest
+from sync import sync_revision,manifest,run
 from reader import batches
 POOL="A"*32;DAY="2026-01-01";FP="a"*64
 def fixture(root):
@@ -39,3 +40,25 @@ class SyncTests(unittest.TestCase):
         (dest/POOL/DAY/src.name/"indexed.parquet").write_bytes(b"bad")
         with self.assertRaisesRegex(ValueError,"DESTINATION_CONFLICT"):sync_revision(src,dest,POOL,DAY,10)
         self.assertFalse((dest/POOL/DAY/src.name/"manifest.json").exists())
+
+ def test_configured_study_sync_requires_opt_in_marker(self):
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);data=root/"data";data.mkdir()
+        source=data/"archive"/POOL/DAY;source.mkdir(parents=True);src=fixture(source)
+        dest=root/"drive";dest.mkdir()
+        dbpath=data/"collector.sqlite"
+        db=sqlite3.connect(dbpath)
+        db.executescript("CREATE TABLE meta(k,v); CREATE TABLE pool_state(pool,anchor);")
+        db.execute("INSERT INTO meta VALUES(?,?)",("startedMs","1767225600000"))
+        db.execute("INSERT INTO pool_state VALUES(?,?)",(POOL,10));db.commit();db.close()
+        c=dict(db=str(dbpath),driveRoot=str(dest),driveSyncEnabled=True,pools=[POOL])
+        with self.assertRaisesRegex(ValueError,"FILE_REQUIRED"):run(c)
+        self.assertEqual(list(dest.iterdir()),[])
+        (dest/".meteora-collector-sync").write_text("ALLOW_PARQUET_ONLY")
+        (data/".env").write_text("secret")
+        result=run(c)
+        self.assertEqual(result["revisions"]["COPIED_LOCAL"],1)
+        self.assertFalse(result["cloudUploadVerified"])
+        self.assertTrue((dest/result["study"]/POOL/DAY/src.name/"manifest.json").exists())
+        self.assertEqual(run(c)["revisions"]["UNCHANGED"],1)
+        self.assertFalse(any(dest.rglob(".env")))

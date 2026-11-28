@@ -9,7 +9,7 @@ from export import SCHEMAS, require
 def selected(root,spec):
     folder(root)
     require(isinstance(spec,list) and spec,"SELECTION_REQUIRED")
-    seen=set()
+    seen=set();verified=[]
     for item in spec:
         pool,day,revision=(item[k] for k in ("pool","day","revision"))
         require(POOL.fullmatch(pool) and __import__("re").fullmatch(r"\d{4}-\d{2}-\d{2}",day) and revision.startswith("revision-") and HEX.fullmatch(revision[9:]),"SELECTION_SCOPE")
@@ -17,7 +17,8 @@ def selected(root,spec):
         seen.add((pool,day))
         rev=folder(folder(folder(root/pool)/day)/revision)
         m=manifest(rev,pool,day)
-        yield rev,m
+        verified.append((rev,m))
+    return verified
 
 def batches(root,spec,kind,batch_size=65536,clean_only=False):
     require(kind in SCHEMAS and 1<=batch_size<=1000000,"READER_CONFIG")
