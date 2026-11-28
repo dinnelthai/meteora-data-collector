@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from export import export_day,sha
+from export import export_day,sha,study_root
 from sync import run
 from test_sync import fixture,POOL,DAY
 from cache import TTL_MS
@@ -40,7 +40,7 @@ class IncrementalTests(unittest.TestCase):
  def test_sync_cache_is_not_full_audit_and_detects_changed_file(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);data=root/"data";data.mkdir();dest=root/"drive";dest.mkdir()
-   source=data/"archive"/POOL/DAY;source.mkdir(parents=True);rev=fixture(source)
+   source=study_root(data/"collector.sqlite")/"archive"/POOL/DAY;source.mkdir(parents=True);rev=fixture(source)
    (dest/".meteora-collector-sync").write_text("ALLOW_PARQUET_ONLY")
    path=data/"collector.sqlite";db=sqlite3.connect(path)
    db.executescript("CREATE TABLE meta(k,v); CREATE TABLE pool_state(pool,anchor);")

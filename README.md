@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.6）
+## 当前版本（0.9.7）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -109,3 +109,9 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。标准增量索引固定窗口并持久化分页，未能找到边界明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，已增加基础市场状态覆盖，已实现本地 Web UI 基础版，已实现可选 Drive 挂载目录同步与独立 reader，尚未真实挂载验收。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。
+
+## 磁盘、预算及研究隔离（P11–P13）
+
+每10秒状态记录 DB/WAL/SHM 大小及文件系统剩余容量，每分钟测量归档目录大小；低于阈值停止，低于2倍阈值标记 NEAR_LIMIT。归档批写及 Drive 复制分块检查剩余空间；Drive 挂载剩余空间不代表真实云额度。不会自动删除原始数据。预算首次启用及重启配置变化写入 budget_history，保留旧/新限额、已消耗额及日期；不重置用量，不自动增加额度。报告区分 active 与 configured，预算仅在启动时生效。每个研究的独立预算不代表账户全局限额，用户须统筹共享账户。
+
+默认 data/collector.sqlite 仍使用 data/archive 和 data/reports。其他数据库（如 data/study02.sqlite）使用 data/study02.sqlite.study/archive 和 reports。旧非默认数据库曾使用共享目录的归档不自动迁移，需重新导出并核对；原目录保留。启动时冻结本次运行的配置供归档子进程使用，停止后清理快照；请停止后编辑配置。数据库路径限定 data/ 下 .sqlite 文件，目录及文件名仅字母数字、下划线、连字符。不同研究不共享本地归档、报告或缓存。

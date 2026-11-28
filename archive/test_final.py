@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from export import export_day,day_ms,sha
+from export import export_day,day_ms,sha,study_root
 from sync import run,manifest
 import gzip
 import pyarrow.parquet as pq
@@ -25,8 +25,8 @@ class FinalTests(unittest.TestCase):
    db.execute("INSERT INTO pool_state VALUES(?,?,?)",(POOL,1,10))
    raw=gzip.compress(json.dumps({"address":POOL}).encode())
    db.executemany("INSERT INTO indexed VALUES(?,?,?,?)",[(POOL,lo,raw,sha(raw)),(POOL,end,raw,sha(raw))]);db.commit()
-   r=export_day(db,data/"archive",POOL,day,final_end=end)
-   rev=data/"archive"/POOL/day/r["revision"];m=manifest(rev,POOL,day,1)
+   r=export_day(db,study_root(data/"collector.sqlite")/"archive",POOL,day,final_end=end)
+   rev=study_root(data/"collector.sqlite")/"archive"/POOL/day/r["revision"];m=manifest(rev,POOL,day,1)
    self.assertTrue(m["partialUtcDay"]);self.assertEqual(m["untilMs"],end)
    self.assertEqual(pq.read_table(rev/"indexed.parquet").num_rows,1)
    db.close()

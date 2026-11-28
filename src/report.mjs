@@ -1,10 +1,11 @@
 import {DatabaseSync} from 'node:sqlite';
 import {writeFileSync,mkdirSync} from 'node:fs';
-import {dirname} from 'node:path';
+import {dirname,join} from 'node:path';
 import {config} from './core.mjs';
 import {readFileSync} from 'node:fs';
 const c=config(JSON.parse(readFileSync(process.argv[2]??'config.json','utf8')));
 const db=new DatabaseSync(c.db,{readOnly:true});
+import {reportDir} from './runtime.mjs';
 import {buildReport} from './report-core.mjs';
 const report=buildReport(db,c);db.close();
-const out=process.argv[3]??'data/acceptance-'+Date.now()+'.json';mkdirSync(dirname(out),{recursive:true});writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});console.log(out);
+const out=process.argv[3]??join(reportDir(c.db),'acceptance-'+Date.now()+'.json');mkdirSync(dirname(out),{recursive:true});writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});console.log(out);

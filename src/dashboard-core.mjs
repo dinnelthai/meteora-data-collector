@@ -2,7 +2,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {join,dirname} from 'node:path';
 import {config,assert} from './core.mjs';
-import {readStatus,atomicJson} from './runtime.mjs';
+import {readStatus,atomicJson,reportDir} from './runtime.mjs';
 export function loadConfig(path){return JSON.parse(readFileSync(existsSync(path)?path:'config.example.json','utf8'))}
 export function publicConfig(c){const {pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,driveSyncEnabled,db}=c;return {pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,driveSyncEnabled,db}}
 export function locked(c){return existsSync(c.db+'.collector.lock')||existsSync(c.db+'.supervisor.lock')}
@@ -13,7 +13,7 @@ export function savePools(path,pools){
 }
 export function view(c,now=Date.now()){
  const runtime=readStatus(c.db+'.status.json'),supervisor=readStatus(c.db+'.supervisor.json');
- const report=readStatus(join(dirname(c.db),'reports','latest.json'));
+ const report=readStatus(join(reportDir(c.db),'latest.json'));
  // Heartbeat status is not proof the process is alive; stale heartbeats are explicit.
  const heartbeatAgeMs=Number.isSafeInteger(runtime?.at)?Math.max(0,now-runtime.at):null;
 

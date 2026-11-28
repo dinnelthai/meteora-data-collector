@@ -9,6 +9,7 @@ const report={schemaVersion:1,kind:'FORWARD_COLLECTION_ACCEPTANCE',createdAt:new
  report.standardWindows=q('SELECT pool,status,count(*) AS windows,sum(pages) AS pages,sum(total) AS signatures,sum(processed) AS processed FROM standard_windows GROUP BY pool,status');
  report.standardPending=q("SELECT pool,lower_slot,upper_slot,pages,total,processed,status FROM standard_windows WHERE status!='COMPLETE'");
  report.decodeRevisions=q('SELECT pool,decoder_version,count(*) AS revisions FROM decode_revisions GROUP BY pool,decoder_version');
+ report.budgetAudit={active:meta.activeBudget?JSON.parse(meta.activeBudget):null,configured:{quotaTotal:c.quotaTotal,quotaDaily:c.quotaDaily},history:q('SELECT * FROM budget_history ORDER BY id')};
  report.finalization=meta.finalization?JSON.parse(meta.finalization):null;
  report.rpcEvidence=evidenceCoverage(db);
  report.quality=buildQuality(db,c,meta);

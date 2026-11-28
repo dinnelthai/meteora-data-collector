@@ -1,11 +1,11 @@
 import {readFileSync,closeSync,unlinkSync,mkdirSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {config,openDb,assert,log,reason,pause} from './core.mjs';
+import {config,openDb,assert,log,reason,pause,recordBudget} from './core.mjs';
 import {rpcClient} from './rpc.mjs';
 import {snapshot,transactions,indexed} from './collector.mjs';
 import {decodePending} from './decode-lane.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
-import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor} from './runtime.mjs';
+import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor,reportDir,diskStatus,measureArchive} from './runtime.mjs';
 import {buildReport} from './report-core.mjs';
 import {finalizeStudy} from './finalize.mjs';
 import {archiveJob} from './archive-lane.mjs';
@@ -13,8 +13,8 @@ const configPath=process.argv[2]??'config.json';
 const c=config(JSON.parse(readFileSync(configPath,'utf8')));
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
-let cancelled=false;
-let fd,db,stop=false,stopReason='REQUESTED',ends=Infinity,rpcPausedUntil=0,heartbeatAt=0;
+let cancelled=false,archiveBytes=null,measuredAt=0,diskState=null;
+let fd,db,runConfigPath,stop=false,stopReason='REQUESTED',ends=Infinity,rpcPausedUntil=0,heartbeatAt=0;
 const owner=process.env.COLLECTOR_RUN_OWNER??'direct',health={};
 function stopNow(r){stop=true;stopReason=r}
 function signal(){cancelled=true;stopNow('SIGNAL')}
@@ -28,7 +28,7 @@ function handle(r){
  return 0;
 }
 function status(state){
- const at=Date.now(),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:freeBytes(c.db),lanes:health};
+ const at=Date.now(),disk=diskStatus(c,archiveBytes),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:disk.freeBytes,disk,lanes:health};
  atomicJson(statusPath,s);
  if(db)db.prepare("INSERT INTO meta VALUES('runtime',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(s));
  heartbeatAt=at;
@@ -52,6 +52,9 @@ try{
  const savedEnd=db.prepare('SELECT v FROM meta WHERE k=?').get('endsMs');
  ends=savedEnd?Number(savedEnd.v):Number(start.v)+c.runDays*86400000;
  if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
+ recordBudget(db,c);
+ // Snapshot the validated operational settings so editing config.json during a run cannot redirect archive/sync.
+ runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
  if(Date.now()>=ends)stopNow('STUDY_PERIOD_ENDED');
  status(stop?'FINALIZING':'STARTING');
  if(!stop)assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
@@ -62,14 +65,19 @@ try{
   while(!stop&&Date.now()<ends){
    try{
     requireDisk(c);
+    if(Date.now()-measuredAt>=60000){
+     archiveBytes=measureArchive(c);measuredAt=Date.now();
+     const disk=diskStatus(c,archiveBytes);
+     if(disk.state!==diskState){log(db,null,'disk',disk.state,disk);diskState=disk.state}
+    }
     if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING');
-    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,configPath,{cancelled:()=>cancelled||stop,heartbeat:()=>{if(Date.now()-heartbeatAt>=10000)status('RUNNING')}}).finally(()=>{archiveTask=null});}
+    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,runConfigPath,{cancelled:()=>cancelled||stop,heartbeat:()=>{requireDisk(c);if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING')}}).finally(()=>{archiveTask=null});}
     if(Date.now()>=nextReport){
      const day=new Date().toISOString().slice(0,10);
      const report=buildReport(db,c);
-     atomicJson(join(dirname(c.db),'reports','latest.json'),report);
+     atomicJson(join(reportDir(c.db),'latest.json'),report);
      if(lastDaily!==day){
-      atomicJson(join(dirname(c.db),'reports','checkpoint-'+day+'.json'),report);
+      atomicJson(join(reportDir(c.db),'checkpoint-'+day+'.json'),report);
       db.prepare("INSERT INTO meta VALUES('lastDailyReport',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(day);lastDaily=day;
      }
      nextReport=Date.now()+3600000;
@@ -115,14 +123,14 @@ try{
   if(!stop)stopNow('STUDY_PERIOD_ENDED');
  }finally{if(!stop)stopNow('WORKER_EXIT');await maintenanceJob}
  if(stopReason==='STUDY_PERIOD_ENDED'&&!cancelled){
-  const result=await finalizeStudy(db,c,configPath,{cancelled:()=>cancelled,checkDisk:()=>requireDisk(c),status});
+  const result=await finalizeStudy(db,c,runConfigPath,{cancelled:()=>cancelled,checkDisk:()=>requireDisk(c),status});
   log(db,null,'finalize',result.phase,{reason:result.reason});
   if(result.phase==='RETRY_REQUIRED'&&!cancelled)process.exitCode=1;
  }
  log(db,null,'study','STOP',{reason:stopReason});
  status('STOPPED');
- if(freeBytes(c.db)>=c.minFreeBytes)atomicJson(join(dirname(c.db),'reports','latest.json'),buildReport(db,c));
+ if(freeBytes(c.db)>=c.minFreeBytes)atomicJson(join(reportDir(c.db),'latest.json'),buildReport(db,c));
  if(stopReason==='DISK_LOW')process.exitCode=20;
  if(stopReason==='QUOTA_EXHAUSTED_TOTAL')process.exitCode=21;
 }catch(e){const r=reason(e);console.error(r);process.exitCode=r==='DISK_LOW'?20:actionFor(r)==='STOP_TOTAL'?21:1}
-finally{db?.close();if(fd!==undefined){closeSync(fd);unlinkSync(lock)}}
+finally{db?.close();if(fd!==undefined){if(runConfigPath){try{unlinkSync(runConfigPath)}catch(e){if(e.code!=='ENOENT')console.error('RUN_CONFIG_CLEANUP')}}closeSync(fd);unlinkSync(lock)}}

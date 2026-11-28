@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
-from export import SCHEMAS,file_sha
+from export import SCHEMAS,file_sha,study_root
 from sync import sync_revision,manifest,run,study_lock
 from reader import batches
 POOL="A"*32;DAY="2026-01-01";FP="a"*64
@@ -50,7 +50,7 @@ class SyncTests(unittest.TestCase):
  def test_configured_study_sync_requires_opt_in_marker(self):
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);data=root/"data";data.mkdir()
-        source=data/"archive"/POOL/DAY;source.mkdir(parents=True);src=fixture(source)
+        source=study_root(data/"collector.sqlite")/"archive"/POOL/DAY;source.mkdir(parents=True);src=fixture(source)
         dest=root/"drive";dest.mkdir()
         dbpath=data/"collector.sqlite"
         db=sqlite3.connect(dbpath)

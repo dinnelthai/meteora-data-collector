@@ -17,7 +17,7 @@ export function config(c){
  for(const k of ['snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions'])assert(Number.isSafeInteger(c[k])&&c[k]>0,'CONFIG_'+k);
  assert(c.snapshotSeconds>=10&&c.transactionSeconds>=15&&c.indexSeconds>=30&&c.runDays<=30&&c.spacingMs>=250&&c.maxPages<=100&&c.maxTransactions<=10000,'CONFIG_BOUNDS');
  assert(METHODS.every(k=>Number.isSafeInteger(c.costs?.[k])&&c.costs[k]>0),'COST_CONFIG');
- assert(typeof c.db==='string'&&c.db.startsWith('data/')&&!c.db.includes('..'),'DB_PATH');
+ assert(typeof c.db==='string'&&/^data\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.sqlite$/.test(c.db),'DB_PATH');
  c.transactionMode??='standard';
  assert(['standard','alchemy-batch'].includes(c.transactionMode),'TRANSACTION_MODE');
  if(c.transactionMode==='alchemy-batch'){
@@ -38,6 +38,7 @@ export function openDb(path){
  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
  db.exec(`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS pool_state(pool TEXT PRIMARY KEY,anchor INTEGER NOT NULL,watermark INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS budget_history(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,old_total INTEGER,old_daily INTEGER,new_total INTEGER NOT NULL,new_daily INTEGER NOT NULL,used_total INTEGER NOT NULL,used_today INTEGER NOT NULL,day TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rpc_usage(day TEXT,method TEXT,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(day,method));
  CREATE TABLE IF NOT EXISTS rpc_evidence(id INTEGER PRIMARY KEY,method TEXT NOT NULL,received_ms INTEGER NOT NULL,request_json TEXT NOT NULL,body_gzip BLOB NOT NULL,body_sha TEXT NOT NULL,body_bytes INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS rpc_evidence_method ON rpc_evidence(method);
@@ -77,6 +78,8 @@ export function reserve(db,c,method,day=utcDay()){
  assert(METHODS.includes(method)||(method===BATCH_METHOD&&c.provider==='alchemy'&&c.transactionMode==='alchemy-batch'),'READ_ONLY_METHOD');
  const cost=c.costs[method];assert(Number.isSafeInteger(cost)&&cost>0,'RPC_COST_INVALID');
  return atomic(db,()=>{
+  const active=db.prepare("SELECT v FROM meta WHERE k='activeBudget'").get();
+  if(active){const b=JSON.parse(active.v);assert(b.quotaTotal===c.quotaTotal&&b.quotaDaily===c.quotaDaily,'BUDGET_CONFIG_MISMATCH')}
   const total=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage').get().n;
   const today=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage WHERE day=?').get(day).n;
   assert(total+cost<=c.quotaTotal,'QUOTA_EXHAUSTED_TOTAL');
@@ -110,4 +113,19 @@ export function installArchiveTracking(db){
   db.exec("CREATE TRIGGER IF NOT EXISTS archive_track_"+table+"_"+action.toLowerCase()+" AFTER "+action+" ON "+table+" BEGIN "+body+" END;");
  }
  db.prepare("INSERT OR IGNORE INTO meta VALUES('archiveTrackingEpoch',?)").run(randomUUID());
+}
+
+export function recordBudget(db,c,day=utcDay()){
+ assert(Number.isSafeInteger(c.quotaTotal)&&c.quotaTotal>0&&Number.isSafeInteger(c.quotaDaily)&&c.quotaDaily>0,'BUDGET_CONFIG');
+ return atomic(db,()=>{
+  const prior=db.prepare("SELECT v FROM meta WHERE k='activeBudget'").get();
+  const old=prior?JSON.parse(prior.v):null;
+  const next={quotaTotal:c.quotaTotal,quotaDaily:c.quotaDaily};
+  if(old?.quotaTotal===next.quotaTotal&&old?.quotaDaily===next.quotaDaily)return false;
+  const total=db.prepare('SELECT coalesce(sum(cost),0) n FROM rpc_usage').get().n;
+  const today=db.prepare('SELECT coalesce(sum(cost),0) n FROM rpc_usage WHERE day=?').get(day).n;
+  db.prepare('INSERT INTO budget_history(at,old_total,old_daily,new_total,new_daily,used_total,used_today,day) VALUES(?,?,?,?,?,?,?,?)').run(Date.now(),old?.quotaTotal??null,old?.quotaDaily??null,next.quotaTotal,next.quotaDaily,total,today,day);
+  db.prepare("INSERT INTO meta VALUES('activeBudget',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(next));
+  return true;
+ });
 }
