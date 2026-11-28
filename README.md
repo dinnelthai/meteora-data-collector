@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.3.0）
+## 当前版本（0.4.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -33,6 +33,14 @@ npm run report
 
 macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运行报告。崩溃后重启前确认旧进程完全退出，再手动删除 data/collector.sqlite.collector.lock（不要删除 SQLite WAL）。不自动创建新研究周期。原始数据存本机，不上传第三方。
 
+## 长期无人值守运行
+
+推荐本机使用 `caffeinate -i npm run supervise`（macOS）或 `npm run supervise`。前台监督进程自动重启异常退出的子进程，指数退避（最多5分钟），连续10次快速失败停止；Ctrl+C 停止整个服务。不要同时运行 npm start。监督进程只清理由自己启动且已退出的子进程的锁，直接运行/监督进程本身被强制杀死后的残留锁仍需人工核实。
+
+每日额度耗尽暂停付费 RPC 至下一个 UTC 日期（泰国时间07:00），免费索引及本地解码继续；累计额度耗尽或可用磁盘低于 minFreeBytes（默认2 GiB）停止服务，不自动追加额度。研究结束时间首次写入数据库，不因重启而顺延。每次请求仍先扣估算费用，实际账单需核对。失败 lane 指数退避；无自动供应商切换。
+
+状态文件 data/collector.sqlite.status.json 每10秒刷新（含 lane 心跳、失败原因、剩余磁盘、暂停时间）；监督状态 data/collector.sqlite.supervisor.json。data/reports/latest.json 每小时更新，checkpoint-YYYY-MM-DD.json 每UTC日首次检查时生成累计快照（并非完整昨日统计）。手动 npm run report 仍可使用。无云端告警、开机自启或 GUI。监督进程和网络仍需真实长跑验收。
+
 ## 事件解码与质量
 
 采集进程每10秒解码最多100笔已提交 watermark 的交易，不额外请求 RPC。每笔原始交易和 block 校验 SHA256；成功、部分、失败链上交易和解码错误分开归档。旧 Swap 不把 legacy fee 冒充 MM fee；唯一兼容双事件才合并。PositionClose 不含池地址，暂不归因。事件仅是协议原始观测，不能证明完整性或精确 per-bin 成交。已有数据库重启自动建解码表；旧快照没有 feeState 字段，需另行从原始数据重新解码，不能补造。
@@ -46,6 +54,6 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 ## 边界及下一步
 
-默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；尚未实现自动 Parquet/Drive 导出、市场状态覆盖、Web UI、自动进程监督。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
+默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；尚未实现自动 Parquet/Drive 导出、市场状态覆盖、Web UI。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。

@@ -1,10 +1,10 @@
 import {assert,reserve,pause} from './core.mjs';
-export function rpcClient(db,c,endpoint,fetcher=fetch){
+export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{}){
  const url=new URL(endpoint);assert(url.protocol==='https:','RPC_HTTPS_REQUIRED');
  let next=0,id=0,tail=Promise.resolve();
  async function request(method,params){
   await pause(Math.max(0,next-Date.now()));
-  reserve(db,c,method);next=Date.now()+c.spacingMs;
+  guard();reserve(db,c,method);next=Date.now()+c.spacingMs;
   let res;const rid=++id;
   try{res=await fetcher(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:rid,method,params}),signal:AbortSignal.timeout(15000),redirect:'error'})}catch{throw Error('RPC_NETWORK_OR_TIMEOUT')}
   if(!res.ok){await res.body?.cancel().catch(()=>{});throw Error('RPC_HTTP_'+res.status)}

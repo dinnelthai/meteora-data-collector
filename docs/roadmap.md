@@ -5,5 +5,5 @@
 3. Alchemy 批量 adapter 已实现，标准 RPC 保留；待真实池验证字段、分页、费用与索引滞后。
 4. 24h 运行验收：断点、窗口滞后、缺失原因、请求预算、存储空间；补齐市场状态分布和时间 bucket 缺口。
 5. 每日 Parquet 分区、manifest/hash，兼容 autoresearch-dlmm 研究数据格式；可选本地挂载 Drive 同步。
-6. 一键启动/停止/重启、日志导出；稳定后增加轻量本地 dashboard。
+6. 前台 supervisor、每日额度暂停恢复、磁盘/心跳监控、自动报告已实现；待真实进程崩溃/网络断开/长跑验收，再增加轻量 dashboard。
 7. 15天冻结研究数据；仅研究项目读取，不在 collector 实现策略或交易。

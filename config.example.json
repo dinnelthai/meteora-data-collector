@@ -20,5 +20,7 @@
     "getTransactionsForAddress": 100
   },
   "transactionMode": "standard",
-  "batchLagSlots": 64
+  "batchLagSlots": 64,
+  "minFreeBytes": 2147483648,
+  "watchdogSeconds": 180
 }

@@ -1,16 +1,37 @@
-import {readFileSync,openSync,closeSync,unlinkSync,mkdirSync} from 'node:fs';
-import {dirname} from 'node:path';
-import {config,openDb,assert,log,reason,pause,atomic} from './core.mjs';
+import {readFileSync,closeSync,unlinkSync,mkdirSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {config,openDb,assert,log,reason,pause} from './core.mjs';
 import {rpcClient} from './rpc.mjs';
 import {snapshot,transactions,indexed} from './collector.mjs';
 import {decodePending} from './decode-lane.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
+import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor} from './runtime.mjs';
+import {buildReport} from './report-core.mjs';
 const c=config(JSON.parse(readFileSync(process.argv[2]??'config.json','utf8')));
 assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
-const lock=c.db+'.collector.lock';let fd,db,stop=false;
+const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
+let fd,db,stop=false,stopReason='REQUESTED',ends=Infinity,rpcPausedUntil=0,heartbeatAt=0;
+const owner=process.env.COLLECTOR_RUN_OWNER??'direct',health={};
+function stopNow(r){stop=true;stopReason=r}
+process.on('SIGINT',()=>stopNow('SIGNAL'));
+process.on('SIGTERM',()=>stopNow('SIGNAL'));
+function guard(){assert(!stop&&Date.now()<ends,'STOP_REQUESTED');requireDisk(c);assert(Date.now()>=rpcPausedUntil,'QUOTA_EXHAUSTED_DAILY')}
+function handle(r){
+ const action=actionFor(r);
+ if(action==='PAUSE_DAILY'){rpcPausedUntil=Date.now()+remainingDayMs();return rpcPausedUntil}
+ if(action==='STOP_TOTAL'||action==='STOP_DISK')stopNow(r);
+ return 0;
+}
+function status(state){
+ const at=Date.now(),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:freeBytes(c.db),lanes:health};
+ atomicJson(statusPath,s);
+ if(db)db.prepare("INSERT INTO meta VALUES('runtime',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(s));
+ heartbeatAt=at;
+}
 try{
- fd=openSync(lock,'wx',0o600);
+ fd=acquireLock(lock,owner);
+ requireDisk(c);
  db=openDb(c.db);
  const identity=JSON.stringify({pools:[...c.pools].sort(),provider:c.provider,costs:c.costs});
  const prior=db.prepare('SELECT v FROM meta WHERE k=?').get('identity');
@@ -19,32 +40,73 @@ try{
  const mode=db.prepare('SELECT v FROM meta WHERE k=?').get('transactionMode');
  if(mode)assert(mode.v===c.transactionMode,'STUDY_TRANSACTION_MODE_CHANGED');
  else {assert(c.transactionMode==='standard'||!db.prepare('SELECT 1 FROM transactions LIMIT 1').get(),'NEW_DB_REQUIRED_FOR_BATCH');db.prepare('INSERT INTO meta VALUES(?,?)').run('transactionMode',c.transactionMode)}
- const rpc=rpcClient(db,c,process.env.SOLANA_RPC_URL);
  let start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs');
  if(!start){db.prepare('INSERT INTO meta VALUES(?,?)').run('startedMs',String(Date.now()));start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs')}
- const ends=Number(start.v)+c.runDays*86400000;
- assert(Date.now()<ends,'STUDY_PERIOD_ENDED');
- for(const pool of c.pools)if(!db.prepare('SELECT 1 FROM pool_state WHERE pool=?').get(pool)){
-  const slot=await rpc('getSlot',[{commitment:'finalized'}]);assert(Number.isSafeInteger(slot),'BASELINE_SLOT');
-  db.prepare('INSERT INTO pool_state VALUES(?,?,?)').run(pool,slot,slot);
-  log(db,pool,'study','START',{anchorExclusive:slot});
- }
- process.on('SIGINT',()=>{stop=true});process.on('SIGTERM',()=>{stop=true});
- const hints=new Map(),lanes=c.pools.flatMap(pool=>[
-  {pool,name:'snapshot',every:c.snapshotSeconds,fn:()=>snapshot(db,rpc,pool,hints)},
-  {pool,name:'indexed',every:c.indexSeconds,fn:()=>indexed(db,pool)},
-  {pool,name:'transactions',every:c.transactionSeconds,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
-  {pool,name:'decode',every:10,fn:()=>decodePending(db,pool,100)}
- ]).map(x=>({...x,next:0}));
- // Independent lanes, no overlapping invocation of the same lane; globally serialized RPC.
- async function lane(l){
+ const savedEnd=db.prepare('SELECT v FROM meta WHERE k=?').get('endsMs');
+ ends=savedEnd?Number(savedEnd.v):Number(start.v)+c.runDays*86400000;
+ if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
+ if(Date.now()>=ends)stopNow('STUDY_PERIOD_ENDED');
+ status(stop?'STOPPED':'STARTING');
+ const rpc=rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard);
+ async function maintenance(){
+  let nextReport=0,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
   while(!stop&&Date.now()<ends){
-   const wait=l.next-Date.now();if(wait>0){await pause(Math.min(wait,1000));continue}
-   l.next=Date.now()+l.every*1000;
-   try{await l.fn()}catch(e){const r=reason(e);log(db,l.pool,l.name,'FAILED',{reason:r});console.error(l.name,r);if(r==='QUOTA_EXHAUSTED'){stop=true;break}}
+   try{
+    requireDisk(c);
+    if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING');
+    if(Date.now()>=nextReport){
+     const day=new Date().toISOString().slice(0,10);
+     const report=buildReport(db,c);
+     atomicJson(join(dirname(c.db),'reports','latest.json'),report);
+     if(lastDaily!==day){
+      atomicJson(join(dirname(c.db),'reports','checkpoint-'+day+'.json'),report);
+      db.prepare("INSERT INTO meta VALUES('lastDailyReport',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(day);lastDaily=day;
+     }
+     nextReport=Date.now()+3600000;
+    }
+   }catch(e){const r=reason(e);if(r==='DISK_LOW')stopNow(r);else{console.error('maintenance',r);nextReport=Date.now()+60000}}
+   await pause(1000);
   }
  }
- await Promise.all(lanes.map(lane));
- log(db,null,'study','STOP');
-}catch(e){console.error(reason(e));process.exitCode=1}
+ const maintenanceJob=maintenance();
+ try{
+  for(const pool of c.pools){
+   let failures=0;
+   while(!stop&&Date.now()<ends&&!db.prepare('SELECT 1 FROM pool_state WHERE pool=?').get(pool)){
+    try{
+     const slot=await rpc('getSlot',[{commitment:'finalized'}]);assert(Number.isSafeInteger(slot),'BASELINE_SLOT');
+     db.prepare('INSERT INTO pool_state VALUES(?,?,?)').run(pool,slot,slot);log(db,pool,'study','START',{anchorExclusive:slot});
+    }catch(e){const r=reason(e);log(db,pool,'study','FAILED',{reason:r});const until=handle(r)||Date.now()+retryDelay(++failures);while(!stop&&Date.now()<Math.min(until,ends))await pause(1000)}
+   }
+  }
+  const hints=new Map(),lanes=c.pools.flatMap(pool=>[
+   {pool,name:'snapshot',every:c.snapshotSeconds,paid:true,fn:()=>snapshot(db,rpc,pool,hints)},
+   {pool,name:'indexed',every:c.indexSeconds,paid:false,fn:()=>indexed(db,pool)},
+   {pool,name:'transactions',every:c.transactionSeconds,paid:true,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
+   {pool,name:'decode',every:10,paid:false,fn:()=>decodePending(db,pool,100)}
+  ]).map(x=>({...x,next:0,failures:0}));
+  async function lane(l){
+   const k=l.pool+':'+l.name;health[k]={state:'IDLE',failures:0,lastSuccessAt:null,lastAttemptAt:null};
+   while(!stop&&Date.now()<ends){
+    const wait=Math.max(l.next,l.paid?rpcPausedUntil:0)-Date.now();
+    if(wait>0){await pause(Math.min(wait,1000));continue}
+    l.next=Date.now()+l.every*1000;
+    const h=health[k];h.state='RUNNING';h.lastAttemptAt=Date.now();
+    try{requireDisk(c);await l.fn();l.failures=0;Object.assign(h,{state:'IDLE',failures:0,lastSuccessAt:Date.now(),lastError:null})}
+    catch(e){const r=reason(e);l.failures++;Object.assign(h,{state:'FAILED',failures:l.failures,lastError:r});
+     log(db,l.pool,l.name,'FAILED',{reason:r});console.error(l.name,r);
+     const until=handle(r);l.next=Math.max(l.next,until,Date.now()+retryDelay(l.failures));
+    }
+   }
+   health[k].state='STOPPED';
+  }
+  if(!stop)await Promise.all(lanes.map(lane));
+  if(!stop)stopNow('STUDY_PERIOD_ENDED');
+ }finally{if(!stop)stopNow('WORKER_EXIT');await maintenanceJob}
+ log(db,null,'study','STOP',{reason:stopReason});
+ status('STOPPED');
+ if(freeBytes(c.db)>=c.minFreeBytes)atomicJson(join(dirname(c.db),'reports','latest.json'),buildReport(db,c));
+ if(stopReason==='DISK_LOW')process.exitCode=20;
+ if(stopReason==='QUOTA_EXHAUSTED_TOTAL')process.exitCode=21;
+}catch(e){const r=reason(e);console.error(r);process.exitCode=r==='DISK_LOW'?20:actionFor(r)==='STOP_TOTAL'?21:1}
 finally{db?.close();if(fd!==undefined){closeSync(fd);unlinkSync(lock)}}

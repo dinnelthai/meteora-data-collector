@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,closeSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {remainingDayMs,retryDelay,actionFor,acquireLock,releaseExitedChild,heartbeatStale,atomicJson,readStatus} from '../src/runtime.mjs';
+import {openDb,reserve} from '../src/core.mjs';
+import {buildReport} from '../src/report-core.mjs';
+test('daily budget resumes by UTC day while total never resets',()=>{
+ const db=openDb(':memory:');const c={quotaTotal:60,quotaDaily:40,costs:{getSlot:20}};
+ try{reserve(db,c,'getSlot','2026-11-28');reserve(db,c,'getSlot','2026-11-28');
+ assert.throws(()=>reserve(db,c,'getSlot','2026-11-28'),/QUOTA_EXHAUSTED_DAILY/);
+ reserve(db,c,'getSlot','2026-11-29');assert.throws(()=>reserve(db,c,'getSlot','2026-11-30'),/QUOTA_EXHAUSTED_TOTAL/);
+ assert.equal(remainingDayMs(Date.parse('2026-11-28T23:59:59.000Z')),1000);
+ assert.equal(actionFor('QUOTA_EXHAUSTED_DAILY'),'PAUSE_DAILY');assert.equal(actionFor('QUOTA_EXHAUSTED_TOTAL'),'STOP_TOTAL');
+ }finally{db.close()}
+});
+test('owned locks and atomic status publication',()=>{
+ const d=mkdtempSync(join(tmpdir(),'collector-'));try{
+ const path=join(d,'lock'),fd=acquireLock(path,'owner');closeSync(fd);
+ assert.throws(()=>acquireLock(path,'other'));assert.equal(releaseExitedChild(path,process.pid,'other'),false);assert.ok(existsSync(path));
+ assert.equal(releaseExitedChild(path,process.pid,'owner'),true);
+ const out=join(d,'status.json');atomicJson(out,{pid:123,at:2000});assert.equal(readStatus(out).at,2000);
+ assert.equal(heartbeatStale(readStatus(out),123,2500,1000,1000),false);
+ assert.equal(heartbeatStale(readStatus(out),999,2500,1000,1000),true);
+ assert.equal(retryDelay(100),300000);
+ }finally{rmSync(d,{recursive:true,force:true})}
+});
+test('report exports quota and runtime without endpoint',()=>{
+ const db=openDb(':memory:');try{
+ db.prepare('INSERT INTO meta VALUES(?,?)').run('runtime',JSON.stringify({state:'RPC_PAUSED_DAILY'}));
+ const c={provider:'alchemy',quotaTotal:1000,quotaDaily:100,costs:{getSlot:20}};
+ reserve(db,c,'getSlot');const r=buildReport(db,c);assert.equal(r.quota.estimatedToday,20);assert.equal(r.runtime.state,'RPC_PAUSED_DAILY');assert.equal(r.exactReplayReady,false);
+ }finally{db.close()}
+});

@@ -24,6 +24,8 @@ export function config(c){
   assert(c.provider==='alchemy'&&Number.isSafeInteger(c.costs[BATCH_METHOD])&&c.costs[BATCH_METHOD]>0,'BATCH_COST_OR_PROVIDER');
   c.batchLagSlots??=64;assert(Number.isSafeInteger(c.batchLagSlots)&&c.batchLagSlots>=0&&c.batchLagSlots<=2048,'BATCH_LAG');
  }
+ c.minFreeBytes??=2*1024**3;c.watchdogSeconds??=180;
+ assert(Number.isSafeInteger(c.minFreeBytes)&&c.minFreeBytes>=64*1024**2&&Number.isInteger(c.watchdogSeconds)&&c.watchdogSeconds>=60&&c.watchdogSeconds<=3600,'RUNTIME_CONFIG');
  return c;
 }
 export function openDb(path){
@@ -54,7 +56,8 @@ export function reserve(db,c,method,day=utcDay()){
  return atomic(db,()=>{
   const total=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage').get().n;
   const today=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage WHERE day=?').get(day).n;
-  assert(total+cost<=c.quotaTotal&&today+cost<=c.quotaDaily,'QUOTA_EXHAUSTED');
+  assert(total+cost<=c.quotaTotal,'QUOTA_EXHAUSTED_TOTAL');
+  assert(today+cost<=c.quotaDaily,'QUOTA_EXHAUSTED_DAILY');
   db.prepare('INSERT INTO rpc_usage VALUES(?,?,1,?) ON CONFLICT(day,method) DO UPDATE SET n=n+1,cost=cost+excluded.cost').run(day,method,cost);
   return {total:total+cost,today:today+cost};
  });
