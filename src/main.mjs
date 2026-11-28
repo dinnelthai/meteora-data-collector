@@ -5,7 +5,7 @@ import {rpcClient} from './rpc.mjs';
 import {snapshot,transactions,indexed} from './collector.mjs';
 import {decodePending} from './decode-lane.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
-import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor,reportDir,diskStatus,measureArchive} from './runtime.mjs';
+import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor,reportDir} from './runtime.mjs';
 import {buildReport} from './report-core.mjs';
 import {finalizeStudy} from './finalize.mjs';
 import {archiveJob} from './archive-lane.mjs';
@@ -13,7 +13,7 @@ const configPath=process.argv[2]??'config.json';
 const c=config(JSON.parse(readFileSync(configPath,'utf8')));
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
-let cancelled=false,archiveBytes=null,measuredAt=0,diskState=null;
+let cancelled=false;
 let fd,db,runConfigPath,stop=false,stopReason='REQUESTED',ends=Infinity,rpcPausedUntil=0,heartbeatAt=0;
 const owner=process.env.COLLECTOR_RUN_OWNER??'direct',health={};
 function stopNow(r){stop=true;stopReason=r}
@@ -28,7 +28,7 @@ function handle(r){
  return 0;
 }
 function status(state){
- const at=Date.now(),disk=diskStatus(c,archiveBytes),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:disk.freeBytes,disk,lanes:health};
+ const at=Date.now(),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:freeBytes(c.db),lanes:health};
  atomicJson(statusPath,s);
  if(db)db.prepare("INSERT INTO meta VALUES('runtime',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(s));
  heartbeatAt=at;
@@ -65,13 +65,8 @@ try{
   while(!stop&&Date.now()<ends){
    try{
     requireDisk(c);
-    if(Date.now()-measuredAt>=60000){
-     archiveBytes=measureArchive(c);measuredAt=Date.now();
-     const disk=diskStatus(c,archiveBytes);
-     if(disk.state!==diskState){log(db,null,'disk',disk.state,disk);diskState=disk.state}
-    }
     if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING');
-    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,runConfigPath,{cancelled:()=>cancelled||stop,heartbeat:()=>{requireDisk(c);if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING')}}).finally(()=>{archiveTask=null});}
+    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,runConfigPath,{cancelled:()=>cancelled||stop,heartbeat:()=>{if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING')}}).finally(()=>{archiveTask=null});}
     if(Date.now()>=nextReport){
      const day=new Date().toISOString().slice(0,10);
      const report=buildReport(db,c);

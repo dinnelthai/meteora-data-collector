@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.7）
+## 当前版本（0.9.8）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -110,8 +110,8 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。
 
-## 磁盘、预算及研究隔离（P11–P13）
+## 基础磁盘检查、预算及研究隔离（P11–P13）
 
-每10秒状态记录 DB/WAL/SHM 大小及文件系统剩余容量，每分钟测量归档目录大小；低于阈值停止，低于2倍阈值标记 NEAR_LIMIT。归档批写及 Drive 复制分块检查剩余空间；Drive 挂载剩余空间不代表真实云额度。不会自动删除原始数据。预算首次启用及重启配置变化写入 budget_history，保留旧/新限额、已消耗额及日期；不重置用量，不自动增加额度。报告区分 active 与 configured，预算仅在启动时生效。每个研究的独立预算不代表账户全局限额，用户须统筹共享账户。
+磁盘只保留原有最低剩余空间检查（默认2 GiB）和归档前检查，不扩展独立磁盘管理。不会自动删除原始数据。预算首次启用及重启配置变化写入 budget_history，保留旧/新限额、已消耗额及日期；不重置用量，不自动增加额度。报告区分 active 与 configured，预算仅在启动时生效。每个研究的独立预算不代表账户全局限额，用户须统筹共享账户。
 
 默认 data/collector.sqlite 仍使用 data/archive 和 data/reports。其他数据库（如 data/study02.sqlite）使用 data/study02.sqlite.study/archive 和 reports。旧非默认数据库曾使用共享目录的归档不自动迁移，需重新导出并核对；原目录保留。启动时冻结本次运行的配置供归档子进程使用，停止后清理快照；请停止后编辑配置。数据库路径限定 data/ 下 .sqlite 文件，目录及文件名仅字母数字、下划线、连字符。不同研究不共享本地归档、报告或缓存。

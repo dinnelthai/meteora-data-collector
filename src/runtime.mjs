@@ -1,5 +1,5 @@
-import {statfsSync,writeFileSync,renameSync,readFileSync,openSync,closeSync,unlinkSync,mkdirSync,statSync,readdirSync,lstatSync} from 'node:fs';
-import {dirname,basename,join,resolve} from 'node:path';
+import {statfsSync,writeFileSync,renameSync,readFileSync,openSync,closeSync,unlinkSync,mkdirSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {assert} from './core.mjs';
 export function remainingDayMs(now=Date.now()){
@@ -50,25 +50,3 @@ export function studyRoot(path){
  return absolute===resolve('data/collector.sqlite')?dirname(absolute):absolute+'.study';
 }
 export function reportDir(path){return join(studyRoot(path),'reports')}
-function fileBytes(path){try{return statSync(path).size}catch(e){if(e.code==='ENOENT')return 0;throw e}}
-function directoryBytes(root){
- let bytes=0;const stack=[root];
- while(stack.length){
-  const dir=stack.pop();let entries;
-  try{if(!lstatSync(dir).isDirectory())continue;entries=readdirSync(dir,{withFileTypes:true})}
-  catch(e){if(e.code==='ENOENT')continue;throw e}
-  for(const entry of entries){
-   const p=join(dir,entry.name);
-   if(entry.isDirectory())stack.push(p);
-   else if(entry.isFile())bytes+=fileBytes(p);
-  }
- }
- return bytes;
-}
-export function diskStatus(c,archiveBytes=null){
- const free=freeBytes(c.db),databaseBytes=fileBytes(c.db),walBytes=fileBytes(c.db+'-wal'),shmBytes=fileBytes(c.db+'-shm');
- return {freeBytes:free,minFreeBytes:c.minFreeBytes,databaseBytes,walBytes,shmBytes,archiveBytes,
-  localDataBytes:archiveBytes===null?null:databaseBytes+walBytes+shmBytes+archiveBytes,
-  state:free<c.minFreeBytes?'LOW':free<2*c.minFreeBytes?'NEAR_LIMIT':'OK'};
-}
-export function measureArchive(c){return directoryBytes(join(studyRoot(c.db),'archive'))}

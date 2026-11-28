@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from uuid import uuid4
 from pathlib import Path
 import pyarrow.parquet as pq
-from export import SCHEMAS, file_sha, require, canonical, day_ms, DAY, sha, study_root, check_disk
+from export import SCHEMAS, file_sha, require, canonical, day_ms, DAY, sha, study_root
 from cache import load_cache,save_cache,fresh,stamps,now_ms
 
 POOL=re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
@@ -57,7 +57,7 @@ def study_lock(dbpath):
         try:yield
         finally:fcntl.flock(lock.fileno(),fcntl.LOCK_UN)
 
-def copy_verified(src,dst,digest,recover=False,min_free=0):
+def copy_verified(src,dst,digest,recover=False):
     """Only repair uncommitted revision files. Publish a verified temp by rename."""
     if dst.exists() or dst.is_symlink():
         if file_sha(safe_file(dst))==digest:return False
@@ -71,13 +71,8 @@ def copy_verified(src,dst,digest,recover=False,min_free=0):
         if file_sha(tmp)!=digest:tmp.unlink()
     try:
         if not tmp.exists():
-            require(shutil.disk_usage(dst.parent).free>=min_free+src.stat().st_size,"DRIVE_DISK_LOW")
             with src.open("rb") as inp,tmp.open("xb") as out:
-                while True:
-                    chunk=inp.read(1024*1024)
-                    if not chunk:break
-                    require(shutil.disk_usage(dst.parent).free>=min_free+len(chunk),"DRIVE_DISK_LOW")
-                    out.write(chunk)
+                shutil.copyfileobj(inp,out)
                 out.flush();os.fsync(out.fileno())
         require(file_sha(tmp)==digest,"COPY_HASH")
         # Single writer per study; never overwrite a published file.
@@ -89,16 +84,16 @@ def copy_verified(src,dst,digest,recover=False,min_free=0):
         # A killed process can leave a temp; next run verifies or rewrites it.
         if tmp.exists() and not tmp.is_symlink():tmp.unlink()
 
-def sync_revision(src,dest,pool,day,anchor,published=False,min_free=0):
+def sync_revision(src,dest,pool,day,anchor,published=False):
     m=manifest(src,pool,day,anchor)
     rev=child_dir(child_dir(child_dir(dest,pool),day),src.name)
     if (rev/"manifest.json").exists() or published:
         manifest(rev,pool,day,anchor)
         require(file_sha(rev/"manifest.json")==file_sha(src/"manifest.json"),"MANIFEST_CONFLICT")
         return "UNCHANGED"
-    for x in m["files"]:copy_verified(src/x["path"],rev/x["path"],x["sha256"],recover=True,min_free=min_free)
+    for x in m["files"]:copy_verified(src/x["path"],rev/x["path"],x["sha256"],recover=True)
     # Publish manifest only after all six tables are present and verified.
-    copy_verified(src/"manifest.json",rev/"manifest.json",file_sha(src/"manifest.json"),min_free=min_free)
+    copy_verified(src/"manifest.json",rev/"manifest.json",file_sha(src/"manifest.json"))
     manifest(rev,pool,day,anchor)
     return "COPIED_LOCAL"
 def publish_catalog(study_dir,name,ms,pools,entries):
@@ -209,7 +204,7 @@ def sync_study(c,dbpath,src,dest,final=False,incremental=False):
                     if incremental and key in published and fresh(prior) and src_stamp is not None and dst_stamp is not None and prior.get("source")==src_stamp and prior.get("dest")==dst_stamp and prior.get("entry")==old_entries[key]:
                         entries.append(old_entries[key]);next_cache[cache_key]=prior
                         counts["UNCHANGED"]+=1;cached_count+=1;continue
-                    result=sync_revision(rev,study_dir,pool,day.name,anchor,key in published,c.get("minFreeBytes",0))
+                    result=sync_revision(rev,study_dir,pool,day.name,anchor,key in published)
                     counts[result]+=1
                     entry=catalog_entry(dst,pool,day.name,anchor);entries.append(entry)
                     if incremental:

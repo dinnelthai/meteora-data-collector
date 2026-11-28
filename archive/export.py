@@ -20,8 +20,6 @@ def study_root(path):
     path=Path(path).resolve()
     return path.parent if path==Path('data/collector.sqlite').resolve() else path.with_name(path.name+'.study')
 
-def check_disk(path,min_free):
-    require(shutil.disk_usage(path).free>=min_free,'DISK_LOW')
 IDL="6715f5cf19dffa8651a185ac0dd823218c6a2a75"
 RAW64=("amountXRaw","amountYRaw")
 RAW128=("priceQ64Raw","liquiditySupplyRaw","feeXPerTokenRaw","feeYPerTokenRaw")
@@ -58,22 +56,20 @@ def day_ms(day):
     return int(dt.datetime.combine(dt.date.fromisoformat(day),dt.time(),dt.timezone.utc).timestamp()*1000)
 def canonical(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=True)
 class Writer:
-    def __init__(self,root,min_free=0):
-        self.root=root;self.min_free=min_free;self.buffers={k:[] for k in SCHEMAS};self.writers={};self.counts=Counter()
+    def __init__(self,root):
+        self.root=root;self.buffers={k:[] for k in SCHEMAS};self.writers={};self.counts=Counter()
     def add(self,k,row):
         self.buffers[k].append(row);self.counts[k]+=1
         if len(self.buffers[k])>=4096:self.flush(k)
     def flush(self,k):
         b=self.buffers[k]
         if not b:return
-        check_disk(self.root,self.min_free)
         if k not in self.writers:self.writers[k]=pq.ParquetWriter(self.root/(k+".parquet"),SCHEMAS[k],compression="zstd")
         self.writers[k].write_table(pa.Table.from_pylist(b,schema=SCHEMAS[k]))
         b.clear()
     def close(self):
         for k in SCHEMAS:
             self.flush(k)
-            check_disk(self.root,self.min_free)
             if k not in self.writers:self.writers[k]=pq.ParquetWriter(self.root/(k+".parquet"),SCHEMAS[k],compression="zstd")
             self.writers[k].close()
 def state(db,pool,lo,hi):
@@ -163,7 +159,7 @@ def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None):
                 remember(existing.name)
                 return {"status":"UNCHANGED","pool":pool,"day":day,"revision":existing.name,"verification":"FULL_HASH"}
         require(shutil.disk_usage(target).free>=min_free,"DISK_LOW")
-        stage=Path(tempfile.mkdtemp(prefix=".stage-",dir=target));w=Writer(stage,min_free);quality=Counter()
+        stage=Path(tempfile.mkdtemp(prefix=".stage-",dir=target));w=Writer(stage);quality=Counter()
         for r in db.execute("SELECT * FROM snapshots WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms,slot",(pool,lo,hi)):
             raw=unpack(r["raw"],r["sha"]);x=unpack(r["decoded_json"])
             require(x["pool"]==pool and x["slot"]==r["slot"]==raw["result"]["context"]["slot"] and x["idlBlob"]==IDL and raw["addresses"][0]==pool,"SNAPSHOT_IDENTITY")
@@ -217,7 +213,6 @@ def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None):
         (stage/"manifest.json").write_text(json.dumps(m,indent=2)+"\n")
         name="revision-"+fingerprint
         require(not (target/name).exists(),"REVISION_CONFLICT")
-        check_disk(stage,min_free)
         os.rename(stage,target/name);stage=None
         remember(name)
         return {"status":"EXPORTED","pool":pool,"day":day,"revision":name,"counts":dict(w.counts),"verification":"FULL_HASH"}

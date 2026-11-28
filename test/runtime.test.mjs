@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,closeSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,closeSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {remainingDayMs,retryDelay,actionFor,acquireLock,releaseExitedChild,heartbeatStale,atomicJson,readStatus,studyRoot,reportDir,diskStatus,measureArchive} from '../src/runtime.mjs';
+import {remainingDayMs,retryDelay,actionFor,acquireLock,releaseExitedChild,heartbeatStale,atomicJson,readStatus,studyRoot,reportDir} from '../src/runtime.mjs';
 import {openDb,reserve,recordBudget} from '../src/core.mjs';
 import {buildReport} from '../src/report-core.mjs';
 test('daily budget resumes by UTC day while total never resets',()=>{
@@ -48,14 +48,10 @@ test('budget changes are audited without resetting spent units',()=>{
   assert.equal(rows.length,2);assert.equal(rows[1].old_daily,50);assert.equal(rows[1].used_today,20);
  }finally{db.close()}
 });
-test('database-specific paths isolate reports and archive; disk status counts WAL',()=>{
- const d=mkdtempSync(join(tmpdir(),'collector-disk-'));try{
+test('database-specific paths isolate reports and archive',()=>{
+ const d=mkdtempSync(join(tmpdir(),'collector-path-'));try{
   const a=join(d,'one.sqlite'),b=join(d,'two.sqlite');
   assert.notEqual(studyRoot(a),studyRoot(b));assert.notEqual(reportDir(a),reportDir(b));
-  mkdirSync(join(studyRoot(a),'archive'),{recursive:true});writeFileSync(join(studyRoot(a),'archive','a'),Buffer.alloc(20));
-  writeFileSync(a,Buffer.alloc(10));writeFileSync(a+'-wal',Buffer.alloc(5));
-  const c={db:a,minFreeBytes:1};const s=diskStatus(c,measureArchive(c));
-  assert.equal(s.databaseBytes,10);assert.equal(s.walBytes,5);assert.equal(s.archiveBytes,20);assert.equal(s.localDataBytes,35);
-  assert.equal(measureArchive({db:b}),0);
+  assert.equal(reportDir(a),join(a+'.study','reports'));
  }finally{rmSync(d,{recursive:true,force:true})}
 });
