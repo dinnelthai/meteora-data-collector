@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.10.1）
+## 当前版本（0.10.2）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -126,4 +126,4 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 ## 动态采集模式（D03/D04）
 
-新研究数据库设置 dynamicPools=true，pools 为固定池列表（可为空），discovery.maxActive 为并发上限。启动命令不变；自动每5分钟发现候选、增加或替换，所有池共享本研究 RPC limiter、额度和 SQLite。原 fixed 模式默认不变，不能原地转换固定研究。动态选池配置在研究开始后锁定。替换先检查旧池是否存在未提交窗口，再等待该池运行中的任务结束并重新检查；仍有未提交窗口时延迟替换。重新加入使用新 finalized anchor，保留原始记录和首次 anchor，不回补停止期间数据。实际采集区间保存在 pool_intervals；退出 watermark 不代表链上最终 slot。质量按有效区间计算，不跨空档构造市场窗口。归档只生成实际活动日（加上研究范围内已提交交易的 UTC 日期）；Drive catalog 使用稳定研究 ID 并追加已采池及区间。动态 mode 仍需真实接口及本机联调，默认关闭；启用前按预算先设 maxActive=2。研究结束后不再请求 RPC，关闭活动区间并离线收尾。固定模式路径与 catalog 不变。
+新研究数据库设置 dynamicPools=true，pools 为固定池列表（可为空），discovery.maxActive 为并发上限。启动命令不变；自动每5分钟发现候选、增加或替换，所有池共享本研究 RPC limiter、额度和 SQLite。原 fixed 模式默认不变，不能原地转换固定研究。动态选池配置在研究开始后锁定。替换先停止旧池新增任务并等待在途调用结束；若存在已持久化交易窗口，则复用原采集器补做一批（最多2页、配置交易上限不超过100；批量 API 页大小仍为100），不打开新窗口。未完成则恢复旧池并延迟替换；退出前离线清理解码积压。发现接口整轮失败时清零连续低活跃判定。重新加入使用新 finalized anchor，保留原始记录和首次 anchor，不回补停止期间数据。实际采集区间保存在 pool_intervals；退出 watermark 不代表链上最终 slot。质量按有效区间计算，不跨空档构造市场窗口。归档只生成实际活动日（加上研究范围内已提交交易的 UTC 日期）；Drive catalog 使用稳定研究 ID 并追加已采池及区间。动态 mode 仍需真实接口及本机联调，默认关闭；启用前按预算先设 maxActive=2。研究结束后不再请求 RPC，关闭活动区间并离线收尾。固定模式路径与 catalog 不变。

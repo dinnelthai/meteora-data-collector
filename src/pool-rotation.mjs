@@ -2,13 +2,36 @@
 import {assert,atomic,log,pause,reason} from './core.mjs';
 import {discoverPools,discoveryConfig} from './pool-discovery.mjs';
 import {decodePending} from './decode-lane.mjs';
+import {transactions} from './standard-window.mjs';
+import {batchTransactions} from './alchemy-batch.mjs';
 export const openIntervals=db=>db.prepare('SELECT * FROM pool_intervals WHERE exit_ms IS NULL ORDER BY id').all();
 export const allIntervals=db=>db.prepare('SELECT id,pool,entered_ms,anchor,exit_ms,exit_watermark,enter_reason,exit_reason FROM pool_intervals ORDER BY id').all();
 export function activeState(db){return openIntervals(db).map(r=>({pool:r.pool,enteredMs:r.entered_ms,coldStreak:r.cold_streak,lastObservedMs:r.last_observed_ms}))}
+export function pendingWindow(db,pool){
+ if(db.prepare("SELECT 1 FROM standard_windows WHERE pool=? AND status!='COMPLETE' LIMIT 1").get(pool))return 'standard';
+ if(db.prepare("SELECT 1 FROM batch_windows WHERE pool=? AND status='PENDING' LIMIT 1").get(pool))return 'alchemy-batch';
+ return null;
+}
 export function hasPending(db,pool){
- return !!(db.prepare("SELECT 1 FROM standard_windows WHERE pool=? AND status!='COMPLETE' LIMIT 1").get(pool)
- ||db.prepare("SELECT 1 FROM batch_windows WHERE pool=? AND status='PENDING' LIMIT 1").get(pool)
- ||db.prepare('SELECT 1 FROM transactions t JOIN pool_state p ON p.pool=t.pool WHERE t.pool=? AND t.slot>p.watermark LIMIT 1').get(pool));
+ return !!(pendingWindow(db,pool)||db.prepare('SELECT 1 FROM transactions t JOIN pool_state p ON p.pool=t.pool WHERE t.pool=? AND t.slot>p.watermark LIMIT 1').get(pool));
+}
+// The pool's regular lanes are stopped before this call. Resume only an existing
+// persisted window, never open a fresh one. Bound the additional work per rotation.
+export async function drainExistingWindow(db,rpc,pool,c){
+ const mode=pendingWindow(db,pool);
+ if(!mode)return false;
+ assert(mode===(c.transactionMode??'standard'),'ROTATION_WINDOW_MODE');
+ const bounds={...c,maxPages:Math.min(c.maxPages,2),maxTransactions:Math.min(c.maxTransactions,100)};
+ await (mode==='alchemy-batch'?batchTransactions:transactions)(db,rpc,pool,bounds);
+ return true;
+}
+export async function drainCommittedDecode(db,pool,running){
+ while(running()){
+  const n=decodePending(db,pool,100);
+  if(n.decoded+n.partial+n.failedChain+n.errors===0)return true;
+  await pause(0);
+ }
+ return false;
 }
 export function addPool(db,pool,anchor,at,why,maxActive){
  assert(Number.isSafeInteger(anchor)&&anchor>=0&&Number.isSafeInteger(at),'POOL_INTERVAL_ANCHOR');
@@ -42,7 +65,7 @@ export function applyTransition(db,action,anchor,at,d){
   addPool(db,action.pool,anchor,at,action.reason,d.maxActive);
  });
 }
-export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,discover=discoverPools,clock=Date.now}){
+export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,discover=discoverPools,clock=Date.now,drainWindow=drainExistingWindow}){
  const d=discoveryConfig(c);
  // Reattach persisted memberships before discovering replacements.
  for(const p of openIntervals(db))startPool(p.pool);
@@ -54,7 +77,13 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
     applyTransition(db,{type:'ADD',pool,reason:'PINNED'},anchor,clock(),d);startPool(pool);
    }
    if(!running())break;
-   const report=await discover(c,activeState(db),{now:clock()});
+   let report;
+   try{report=await discover(c,activeState(db),{now:clock()})}
+   catch(e){
+    // A failed observation breaks a consecutive-cold sequence.
+    db.prepare('UPDATE pool_intervals SET cold_streak=0,last_observed_ms=NULL WHERE exit_ms IS NULL').run();
+    throw e;
+   }
    if(!running())break;
    atomic(db,()=>{
     for(const p of report.plan.observedActive)db.prepare('UPDATE pool_intervals SET cold_streak=?,last_observed_ms=? WHERE pool=? AND exit_ms IS NULL').run(p.coldStreak,p.lastObservedMs,p.pool);
@@ -63,14 +92,17 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
    for(const action of report.plan.actions){
     if(!running())break;
     const old=action.previousPool;
-    if(old&&hasPending(db,old)){log(db,old,'rotation','DEFERRED',{reason:'POOL_PENDING_WINDOW'});continue}
-    // Stop after in-flight lane calls settle. If a window began meanwhile,
-    // resume instead of skipping its uncommitted rows.
+    // Quiesce the incumbent first, so it cannot open another window while
+    // the coordinator drains the already-persisted one.
     if(old)await stopPool(old);
     let applied=false;
     try{
      if(!running())break;
+     if(old&&pendingWindow(db,old))await drainWindow(db,rpc,old,c);
+     if(!running())break;
      if(old&&hasPending(db,old)){log(db,old,'rotation','DEFERRED',{reason:'POOL_PENDING_WINDOW'});continue}
+     // Offline decode: retired pools have no decode lane after the transition.
+     if(old&&!await drainCommittedDecode(db,old,running))break;
      const anchor=await rpc('getSlot',[{commitment:'finalized'}]);
      if(!running())break;
      applyTransition(db,action,anchor,clock(),d);applied=true;startPool(action.pool);

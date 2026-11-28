@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb,pack,hash} from '../src/core.mjs';
-import {applyTransition,activeState,allIntervals,hasPending,finishIntervals,expectedPartitions,rotatePools} from '../src/pool-rotation.mjs';
+import {applyTransition,activeState,allIntervals,hasPending,finishIntervals,expectedPartitions,rotatePools,drainExistingWindow} from '../src/pool-rotation.mjs';
 import {buildQuality} from '../src/quality.mjs';
 const A='A'.repeat(32),B='B'.repeat(32),C='C'.repeat(32),start=1767225600000,day=86400000;
 const d={pinned:[A],maxActive:2};
@@ -52,5 +52,47 @@ test('coordinator restores memberships and performs real stop/start transition i
    discover:async(_c,active)=>({candidates:[{pool:C}],missingActive:[],plan:{observedActive:active,actions:[{type:'REPLACE',pool:C,previousPool:B,reason:'CONFIRMED_COLD_POOL'}]}})});
   assert.deepEqual(calls,['start:'+A,'start:'+B,'stop:'+B,'anchor','start:'+C]);
   assert.deepEqual(activeState(db).map(r=>r.pool),[A,C]);
+ }finally{db.close()}
+});
+
+test('rotation drains a persisted window and committed decode backlog before leaving',async()=>{
+ const db=openDb(':memory:');try{
+  applyTransition(db,action(A),10,start,d);applyTransition(db,action(B),10,start,d);
+  db.prepare('INSERT INTO standard_windows VALUES(?,?,?,NULL,NULL,0,1,0,?)').run(B,10,20,'FETCHING');
+  const raw=pack({slot:15});db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(B,'s',15,start/1000,raw,hash(raw));
+  const calls=[];let running=true;
+  await rotatePools({db,c:{...cfg,discovery:{maxActive:2}},rpc:async()=>{calls.push('anchor');return 30},
+   startPool:p=>{calls.push('start:'+p);if(p===C)running=false},
+   stopPool:async p=>calls.push('stop:'+p),
+   running:()=>running,handle:r=>{throw Error(r)},clock:()=>start+day,
+   drainWindow:async(_db,_rpc,p)=>{
+    assert.equal(p,B);calls.push('drain:'+p);
+    db.prepare("UPDATE standard_windows SET status='COMPLETE' WHERE pool=?").run(B);
+    db.prepare('UPDATE pool_state SET watermark=20 WHERE pool=?').run(B);
+   },
+   discover:async(_c,active)=>({candidates:[{pool:C}],missingActive:[],plan:{observedActive:active,actions:[{type:'REPLACE',pool:C,previousPool:B,reason:'CONFIRMED_COLD_POOL'}]}})});
+  assert.deepEqual(calls,['start:'+A,'start:'+B,'stop:'+B,'drain:'+B,'anchor','start:'+C]);
+  assert.equal(db.prepare('SELECT status FROM decoded_transactions WHERE pool=?').get(B).status,'DECODE_FAILED');
+  assert.equal(allIntervals(db).find(r=>r.pool===B).exit_watermark,20);
+ }finally{db.close()}
+});
+test('drain without persisted window makes no RPC call, including orphan raw rows',async()=>{
+ const db=openDb(':memory:');try{
+  applyTransition(db,action(B),10,start,d);
+  const raw=pack({slot:15});db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(B,'s',15,start/1000,raw,hash(raw));
+  assert.equal(hasPending(db,B),true);
+  assert.equal(await drainExistingWindow(db,async()=>{throw Error('UNEXPECTED_RPC')},B,{transactionMode:'standard'}),false);
+ }finally{db.close()}
+});
+test('discovery failure clears consecutive-cold observation state',async()=>{
+ const db=openDb(':memory:');try{
+  applyTransition(db,action(A),10,start,d);applyTransition(db,action(B),10,start,d);
+  db.prepare('UPDATE pool_intervals SET cold_streak=2,last_observed_ms=? WHERE pool=?').run(start+day-300000,B);
+  let running=true;
+  await rotatePools({db,c:{...cfg,discovery:{maxActive:2}},rpc:async()=>{throw Error('UNEXPECTED_RPC')},
+   startPool:()=>{},stopPool:async()=>{},running:()=>running,handle:r=>{assert.equal(r,'INDEX_RATE_LIMITED');running=false},
+   clock:()=>start+day,discover:async()=>{throw Error('INDEX_RATE_LIMITED')}});
+  const b=activeState(db).find(r=>r.pool===B);
+  assert.equal(b.coldStreak,0);assert.equal(b.lastObservedMs,null);
  }finally{db.close()}
 });
