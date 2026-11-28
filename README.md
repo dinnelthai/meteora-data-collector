@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.0）
+## 当前版本（0.9.1）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -45,6 +45,10 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 采集进程每10秒解码最多100笔已提交 watermark 的交易，不额外请求 RPC。每笔原始交易和 block 校验 SHA256；成功、部分、失败链上交易和解码错误分开归档。旧 Swap 不把 legacy fee 冒充 MM fee；唯一兼容双事件才合并。PositionClose 不含池地址，暂不归因。事件仅是协议原始观测，不能证明完整性或精确 per-bin 成交。已有数据库重启自动建解码表；旧快照没有 feeState 字段，需另行从原始数据重新解码，不能补造。
 
+## 标准 RPC 断点恢复
+
+固定 finalized (watermark, upper] 窗口；先分批保存签名及分页游标，再分批获取交易与 block。maxPages/maxTransactions 限制单次执行工作量，不限制窗口总量。重启继续当前扫描/获取阶段；只有所有签名处理成功且找到旧边界才推进 watermark。空页未达到边界时显式阻塞，不把供应商历史缺失认成无交易。跨页 slot 顺序、重复签名、池账户归属、每笔缓存 block 成员身份均校验。快照要求 slot > anchor，且不得倒退，重复 slot 不写入。新增 standardPending / standardWindows 报告。旧数据不被自动重写或删除。尚需真实 ZAN RPC 验证。
+
 ## Alchemy 批量模式（实验性）
 在新研究数据库的 config.json 中设置 provider=alchemy、transactionMode=alchemy-batch，配置 getTransactionsForAddress=100 CU（实际账单需核对）。不自动切换、不回退到其他付费供应商。旧标准模式数据继续使用原有配置；模式及成本配置绑定研究数据库。
 
@@ -78,6 +82,6 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 ## 边界及下一步
 
-默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，已增加基础市场状态覆盖，已实现本地 Web UI 基础版，已实现可选 Drive 挂载目录同步与独立 reader，尚未真实挂载验收。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
+默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。标准增量索引固定窗口并持久化分页，未能找到边界明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，已增加基础市场状态覆盖，已实现本地 Web UI 基础版，已实现可选 Drive 挂载目录同步与独立 reader，尚未真实挂载验收。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。

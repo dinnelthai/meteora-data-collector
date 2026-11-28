@@ -7,3 +7,5 @@
 5. 每日 Parquet 分区、immutable revisions、manifest/hash 已实现；Drive 本地挂载同步、datasets 目录契约、catalog 及显式 revision reader 已实现；待真实吞吐、云端传输验证及 autoresearch-dlmm reader 适配。
 6. 前台 supervisor、每日额度暂停恢复、磁盘/心跳监控、自动报告已实现；待真实进程崩溃/网络断开/长跑验收，本地 dashboard 已实现基础版，待浏览器及真实运行验收。
 7. 15天冻结研究数据；仅研究项目读取，不在 collector 实现策略、训练、GPU 或交易。优先验收数据生产，消费端独立开发。
+
+Code Review P01/P02：标准 RPC 固定窗口和断点恢复、快照 anchor/slot 单调校验已实现，待 CI 及真实 RPC；P03–P06 仍待修复。

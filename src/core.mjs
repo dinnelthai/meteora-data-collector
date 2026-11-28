@@ -47,6 +47,12 @@ export function openDb(path){
  CREATE INDEX IF NOT EXISTS tx_metrics_time ON tx_metrics(pool,block_time);
  CREATE TABLE IF NOT EXISTS transactions(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,signature));
  CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY,raw BLOB,sha TEXT);
+ CREATE INDEX IF NOT EXISTS transactions_slot ON transactions(pool,slot);
+ CREATE TABLE IF NOT EXISTS standard_windows(pool TEXT,lower_slot INTEGER,upper_slot INTEGER,cursor TEXT,last_slot INTEGER,pages INTEGER NOT NULL,total INTEGER NOT NULL,processed INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(pool,lower_slot));
+ CREATE UNIQUE INDEX IF NOT EXISTS standard_one_pending ON standard_windows(pool) WHERE status!='COMPLETE';
+ CREATE TABLE IF NOT EXISTS standard_signatures(pool TEXT,lower_slot INTEGER,signature TEXT,slot INTEGER NOT NULL,block_time INTEGER,err_json TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(pool,lower_slot,signature));
+ CREATE INDEX IF NOT EXISTS standard_work ON standard_signatures(pool,lower_slot,done,slot,signature);
+ CREATE TABLE IF NOT EXISTS standard_cursors(pool TEXT,lower_slot INTEGER,cursor TEXT,PRIMARY KEY(pool,lower_slot,cursor));
  CREATE TABLE IF NOT EXISTS batch_windows(pool TEXT,lower_slot INTEGER,upper_slot INTEGER,token TEXT,pages INTEGER,total INTEGER,last_slot INTEGER,last_index INTEGER,status TEXT,PRIMARY KEY(pool,lower_slot));
  CREATE TABLE IF NOT EXISTS batch_pages(pool TEXT,lower_slot INTEGER,page INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,lower_slot,page));
  CREATE TABLE IF NOT EXISTS batch_order(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,lower_slot INTEGER,page INTEGER,PRIMARY KEY(pool,signature),UNIQUE(pool,slot,tx_index));
