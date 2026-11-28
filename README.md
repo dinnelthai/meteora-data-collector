@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.4）
+## 当前版本（0.9.5）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -44,6 +44,16 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 ## 事件解码与质量
 
 采集进程每10秒解码最多100笔已提交 watermark 的交易，不额外请求 RPC。每笔原始交易和 block 校验 SHA256；成功、部分、失败链上交易和解码错误分开归档。旧 Swap 不把 legacy fee 冒充 MM fee；唯一兼容双事件才合并。PositionClose 不含池地址，暂不归因。事件仅是协议原始观测，不能证明完整性或精确 per-bin 成交。已有数据库重启自动建解码表；旧快照没有 feeState 字段，需另行从原始数据重新解码，不能补造。
+
+## 解码覆盖与离线纠错（P07/P08）
+
+decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 和 PositionCreate 对应调用数校验。目标池的未知指令、已知但尚未建模的指令/事件标记 PARTIAL，保留未建模名称；不为无池地址事件强行归因。限价单、奖励、仓位关闭及参数变更尚未完整标准化。已知维护指令单独列明，不把它们当成交。质量指标生成失败归类 DECODE_FAILED，不阻塞后续交易。
+
+停止采集器和 supervisor 后，显式指定已提交且已有解码记录的签名执行：
+
+    npm run redecode -- config.json <pool> <signature>
+
+完全离线，保留旧解码报告、哈希及旧 metrics（若存在），事务性替换解码与 metrics，原始交易不修改；相同报告不重复建立历史。报告包含 decodeRevisions。后续重新归档会生成新内容修订；已发布最终收尾报告及 catalog 不会被命令自动刷新，需要重新运行收尾或归档同步。旧版本数据不自动批量迁移，不保证协议事件完整。
 
 ## RPC 原始证据（P03）
 

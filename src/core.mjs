@@ -61,6 +61,8 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS batch_pages(pool TEXT,lower_slot INTEGER,page INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,lower_slot,page));
  CREATE TABLE IF NOT EXISTS batch_order(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,lower_slot INTEGER,page INTEGER,PRIMARY KEY(pool,signature),UNIQUE(pool,slot,tx_index));
  CREATE TABLE IF NOT EXISTS decoded_transactions(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,status TEXT,swap_count INTEGER,liquidity_count INTEGER,gaps TEXT,raw_sha TEXT,report BLOB,PRIMARY KEY(pool,signature));
+ CREATE TABLE IF NOT EXISTS decode_revisions(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,signature TEXT NOT NULL,at INTEGER NOT NULL,old_status TEXT NOT NULL,old_report BLOB NOT NULL,old_report_sha TEXT NOT NULL,old_metrics TEXT,new_status TEXT NOT NULL,new_report_sha TEXT NOT NULL,decoder_version TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS decode_revision_tx ON decode_revisions(pool,signature);
  CREATE INDEX IF NOT EXISTS decoded_slot ON decoded_transactions(pool,slot);
  CREATE TABLE IF NOT EXISTS indexed(pool TEXT,observed_ms INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,observed_ms));
  CREATE INDEX IF NOT EXISTS indexed_time ON indexed(pool,observed_ms);

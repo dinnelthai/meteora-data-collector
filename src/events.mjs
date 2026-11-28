@@ -9,6 +9,7 @@ const TAG=Buffer.from('e445a52e51cb9a1d','hex');
 const key=v=>new PublicKey(v).toBase58();
 const uint=(v,bits=64)=>{const n=BigInt(v.toString());assert(n>=0n&&n<1n<<BigInt(bits),'UNSIGNED_FIELD');return n.toString()};
 const i32=v=>{assert(Number.isInteger(v)&&v>=-2147483648&&v<=2147483647,'BIN_ID');return v};
+export const DECODER_VERSION='2';
 const names=new Set(['Swap','Swap2Evt','AddLiquidity','RemoveLiquidity','Rebalancing','PositionCreate','ClaimFee','ClaimFee2']);
 export function normalize(e,pool){
  if(!names.has(e.name)||key(e.data.lb_pair)!==pool)return null;
@@ -35,8 +36,12 @@ export function collapseTwin(rows,calls){
  if(!a||!b||a.source!==b.source||a.outerIndex!==b.outerIndex)return rows;
  return ['pool','from','startBinId','endBinId','direction','amountInRaw','amountOutRaw','feeBpsFieldRaw','protocolFeeRaw','hostFeeRaw'].every(k=>a[k]===b[k])?[b]:rows;
 }
-const instructionTypes=IDL.instructions.map(i=>({tag:Buffer.from(i.discriminator),name:i.name,poolIndex:i.accounts.findIndex(a=>a.name==='lb_pair')})).filter(i=>i.poolIndex>=0);
-const kind=n=>/^swap/i.test(n)?'swap':/^add_liquidity/i.test(n)?'AddLiquidity':/^remove_liquidity/i.test(n)?'RemoveLiquidity':/^rebalance_liquidity/i.test(n)?'Rebalancing':null;
+const instructionTypes=IDL.instructions.map(i=>({tag:Buffer.from(i.discriminator),name:i.name,poolIndex:i.accounts.findIndex(a=>a.name==='lb_pair')}));
+export const instructionKind=n=>/^swap(?:_|2|$)/.test(n)?'swap':/^add_liquidity/.test(n)?'AddLiquidity':/^remove_(?:all_)?liquidity/.test(n)?'RemoveLiquidity':/^rebalance_liquidity/.test(n)?'Rebalancing':/^initialize_position/.test(n)?'PositionCreate':/^claim_fee2?$/.test(n)?'ClaimFee':null;
+// These maintenance instructions do not independently require a normalized LP/swap event.
+const observationOnly=new Set(['initialize_bin_array','initialize_bin_array_bitmap_extension','update_fees_and_rewards','update_fees_and_reward2']);
+const eventKind=e=>e.event==='ClaimFee2'?'ClaimFee':e.event;
+const supportedCalls=['swap','AddLiquidity','RemoveLiquidity','Rebalancing','PositionCreate','ClaimFee'];
 const fingerprint=r=>JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k])=>!['source','outerIndex','innerIndex'].includes(k))));
 export function decodeTransaction(pool,signature,tx,block,providerIndex=null){
  assert(tx?.transaction?.signatures?.[0]===signature&&Number.isSafeInteger(tx.slot)&&tx.meta&&Object.hasOwn(tx.meta,'err'),'TX_IDENTITY');
@@ -44,9 +49,18 @@ export function decodeTransaction(pool,signature,tx,block,providerIndex=null){
  if(block){assert(Array.isArray(block.signatures)&&new Set(block.signatures).size===block.signatures.length,'BLOCK_ORDER');txIndex=block.signatures.indexOf(signature);assert(txIndex>=0,'BLOCK_TX_MISSING');if(providerIndex!==null)assert(txIndex===providerIndex,'BATCH_BLOCK_ORDER_MISMATCH');orderSource='BLOCK_SIGNATURES';}
  else {assert(Number.isSafeInteger(providerIndex)&&providerIndex>=0&&tx.transactionIndex===providerIndex,'PROVIDER_INDEX');txIndex=providerIndex;orderSource='PROVIDER_INDEX_UNVERIFIED';}
  const {msg,meta,keys,version}=resolveReadMessage(tx);
- const base={pool,signature,slot:tx.slot,txIndex,orderSource,blockTime:tx.blockTime??null,version,idlBlob:IDL_BLOB,success:meta.err===null};
+ const base={pool,signature,slot:tx.slot,txIndex,orderSource,blockTime:tx.blockTime??null,version,idlBlob:IDL_BLOB,decoderVersion:DECODER_VERSION,success:meta.err===null};
  if(!base.success)return {...base,status:'FAILED_CHAIN_TRANSACTION',events:[],gaps:[]};
- const gaps=[],cpi=[],logs=[],calls={swap:0,AddLiquidity:0,RemoveLiquidity:0,Rebalancing:0};
+ const gaps=[],cpi=[],logs=[],calls=Object.fromEntries(supportedCalls.map(k=>[k,0])),unmodeledInstructions=new Set(),unmodeledEvents=new Set();
+ assert(keys.includes(pool),'DECODE_POOL_MEMBERSHIP');
+ function observedEvent(e,source,outerIndex,innerIndex){
+  if(!names.has(e.name)){
+   // Do not claim another pool's explicitly attributed event; unattributed events remain diagnostic only.
+   if(e.data?.lb_pair!=null&&key(e.data.lb_pair)===pool){unmodeledEvents.add(e.name);gaps.push('UNMODELED_POOL_EVENT')}
+   return null;
+  }
+  const row=normalize(e,pool);return row?{...row,source,outerIndex,innerIndex}:null;
+ }
  if(!Number.isSafeInteger(tx.blockTime))gaps.push('BLOCK_TIME_MISSING');
  function inspect(ix,outerIndex,innerIndex){
   if(keys[ix.programIdIndex]!==PROGRAM.toBase58())return;
@@ -54,12 +68,16 @@ export function decodeTransaction(pool,signature,tx,block,providerIndex=null){
   if(raw.subarray(0,8).equals(TAG)){
    const e=coder.events.decode(raw.subarray(8).toString('base64'));
    if(!e){gaps.push('UNKNOWN_CPI_EVENT');return}
-   const row=normalize(e,pool);if(row)cpi.push({...row,source:'CPI',outerIndex,innerIndex});
+   const row=observedEvent(e,'CPI',outerIndex,innerIndex);if(row)cpi.push(row);
    return;
   }
   const match=instructionTypes.find(i=>raw.subarray(0,i.tag.length).equals(i.tag));
-  if(!match||keys[ix.accounts[match.poolIndex]]!==pool)return;
-  const k=kind(match.name);if(k)calls[k]++;
+  if(!match){if(ix.accounts.some(i=>keys[i]===pool))gaps.push('UNKNOWN_POOL_INSTRUCTION');return}
+  if(match.poolIndex<0){if(ix.accounts.some(i=>keys[i]===pool)){unmodeledInstructions.add(match.name);gaps.push('UNATTRIBUTED_POOL_INSTRUCTION')}return}
+  if(keys[ix.accounts[match.poolIndex]]!==pool)return;
+  const k=instructionKind(match.name);
+  if(k)calls[k]++;
+  else if(!observationOnly.has(match.name)){unmodeledInstructions.add(match.name);gaps.push('UNMODELED_POOL_INSTRUCTION')}
  }
  const groups=new Map((meta.innerInstructions??[]).map(g=>[g.index,g.instructions]));
  for(const [outerIndex,ix] of msg.instructions.entries()){
@@ -68,7 +86,7 @@ export function decodeTransaction(pool,signature,tx,block,providerIndex=null){
  }
  if(meta.innerInstructions==null)gaps.push('INNER_INSTRUCTIONS_UNAVAILABLE');
  if(Array.isArray(meta.logMessages)){
-  for(const e of parser.parseLogs(meta.logMessages)){const row=normalize(e,pool);if(row)logs.push({...row,source:'LOG',outerIndex:null,innerIndex:null})}
+  for(const e of parser.parseLogs(meta.logMessages)){const row=observedEvent(e,'LOG',null,null);if(row)logs.push(row)}
  }else gaps.push('LOGS_UNAVAILABLE');
  if(cpi.length&&logs.length&&JSON.stringify(cpi.map(fingerprint))!==JSON.stringify(logs.map(fingerprint)))gaps.push('CPI_LOG_EVENT_MISMATCH');
  if(!cpi.length&&logs.length)gaps.push('LOG_ONLY_NO_INSTRUCTION_PATH');
@@ -77,7 +95,7 @@ export function decodeTransaction(pool,signature,tx,block,providerIndex=null){
  const keep=new Set(swaps);
  const rows=chosen.filter(r=>r.kind!=='swap'||keep.has(r));
  if(swaps.length!==calls.swap)gaps.push('SWAP_CALL_EVENT_COUNT_MISMATCH');
- for(const k of ['AddLiquidity','RemoveLiquidity','Rebalancing'])if(calls[k]!==rows.filter(r=>r.event===k).length)gaps.push(k.toUpperCase()+'_CALL_EVENT_COUNT_MISMATCH');
+ for(const k of supportedCalls.filter(k=>k!=='swap'))if(calls[k]!==rows.filter(r=>eventKind(r)===k).length)gaps.push(k.toUpperCase()+'_CALL_EVENT_COUNT_MISMATCH');
  const events=rows.map((r,eventIndex)=>({...r,...base,eventIndex,id:signature+':'+eventIndex}));
- return {...base,status:gaps.length?'PARTIAL':'DECODED_UNVERIFIED',calls,events,gaps:[...new Set(gaps)]};
+ return {...base,status:gaps.length?'PARTIAL':'DECODED_UNVERIFIED',calls,events,unmodeledInstructions:[...unmodeledInstructions].sort(),unmodeledEvents:[...unmodeledEvents].sort(),gaps:[...new Set(gaps)]};
 }
