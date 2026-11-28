@@ -9,3 +9,5 @@
 7. 15天冻结研究数据；仅研究项目读取，不在 collector 实现策略、训练、GPU 或交易。优先验收数据生产，消费端独立开发。
 
 Code Review P01/P02：标准 RPC 固定窗口和断点恢复、快照 anchor/slot 单调校验已实现，待 CI 及真实 RPC；P03–P06 仍待修复。
+
+P03：RPC HTTP entity bytes、SHA256、无损大整数投影、记录关联与覆盖报告已实现；待 CI 及真实数据吞吐验收。P04–P06 待修复。

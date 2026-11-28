@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.1）
+## 当前版本（0.9.2）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -44,6 +44,12 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 ## 事件解码与质量
 
 采集进程每10秒解码最多100笔已提交 watermark 的交易，不额外请求 RPC。每笔原始交易和 block 校验 SHA256；成功、部分、失败链上交易和解码错误分开归档。旧 Swap 不把 legacy fee 冒充 MM fee；唯一兼容双事件才合并。PositionClose 不含池地址，暂不归因。事件仅是协议原始观测，不能证明完整性或精确 per-bin 成交。已有数据库重启自动建解码表；旧快照没有 feeState 字段，需另行从原始数据重新解码，不能补造。
+
+## RPC 原始证据（P03）
+
+成功且合法的 JSON-RPC HTTP 响应在本地 rpc_evidence 表保留完整原始 UTF-8 entity bytes（HTTP 解压后的内容，而非网络 TLS 压缩字节）、gzip、原始 SHA256、接收时间、方法及请求参数。无 endpoint、HTTP headers 或 API key；分页 token 留在本地。rpc_evidence_links 将已接受快照、交易、block、标准签名页、批量页关联到证据；同一批量页内交易共享证据 ID。原始签名页可能含边界前后的签名元数据，不获取或回补边界前交易详情。失败/非法 RPC 响应不进入该证据表。
+
+使用 Node JSON.parse source context：超出安全整数范围的 JSON 整数和非有限数字保留原始数值词法字符串；安全整数维持 number，普通小数仍可能受浮点表示影响，原始 bytes 始终保留。现有压缩 JSON / Parquet 是兼容投影而不是原始 HTTP 响应；Bin Borsh 与事件整数仍保持十进制字符串。readRpcEvidence 可离线校验和读取；报告 rpcEvidence 表示关联覆盖率，不是全部文件 hash 审计。旧数据库投影不会自动补造证据。新增原始响应会增加磁盘及 WAL 消耗，24h 测量后再调整存储。证据仅保留本机，不自动同步 Drive。
 
 ## 标准 RPC 断点恢复
 

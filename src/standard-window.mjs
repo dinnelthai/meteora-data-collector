@@ -2,6 +2,7 @@
 import {assert,atomic,pack,hash,log,txPage} from './core.mjs';
 import {resolveReadMessage} from './transaction-version.mjs';
 import {gunzipSync} from 'node:zlib';
+import {linkEvidence} from './rpc-evidence.mjs';
 const sig=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(v);
 const json=v=>JSON.stringify(v);
 const unpack=r=>{assert(r?.raw&&hash(r.raw)===r.sha,'STANDARD_RAW_HASH');return JSON.parse(gunzipSync(r.raw))};
@@ -49,6 +50,7 @@ export async function transactions(db,rpc,pool,c){
     assert(!db.prepare('SELECT 1 FROM standard_signatures WHERE pool=? AND lower_slot=? AND signature=?').get(pool,w.lower_slot,r.signature),'SIGNATURE_DUPLICATE');
     db.prepare('INSERT INTO standard_signatures(pool,lower_slot,signature,slot,block_time,err_json) VALUES(?,?,?,?,?,?)').run(pool,w.lower_slot,r.signature,r.slot,r.blockTime,json(r.err));
    }
+   linkEvidence(db,'standard_page',pool,w.lower_slot+':'+w.pages,rows);
    db.prepare('UPDATE standard_windows SET cursor=?,last_slot=?,pages=pages+1,total=total+?,status=? WHERE pool=? AND lower_slot=?').run(p.before,rows.at(-1).slot,p.selected.length,p.reached?'FETCHING':'SCANNING',pool,w.lower_slot);
   });
   w=getWindow(db,pool);
@@ -61,13 +63,13 @@ export async function transactions(db,rpc,pool,c){
   if(t){matchTransaction(unpack(t),r,pool)}
   else{
    const value=await rpc('getTransaction',[r.signature,{commitment:'finalized',encoding:'json',maxSupportedTransactionVersion:0}]);matchTransaction(value,r,pool);
-   const raw=pack(value);db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(pool,r.signature,r.slot,r.block_time,raw,hash(raw));
+   const raw=pack(value);atomic(db,()=>{db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(pool,r.signature,r.slot,r.block_time,raw,hash(raw));linkEvidence(db,'transaction',pool,r.signature,value)});
   }
   const b=db.prepare('SELECT raw,sha FROM blocks WHERE slot=?').get(r.slot);
   if(b)matchBlock(unpack(b),r);
   else{
    const value=await rpc('getBlock',[r.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:0}]);matchBlock(value,r);
-   const raw=pack(value);db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(r.slot,raw,hash(raw));
+   const raw=pack(value);atomic(db,()=>{db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(r.slot,raw,hash(raw));linkEvidence(db,'block','',r.slot,value)});
   }
   atomic(db,()=>{
    const changed=db.prepare('UPDATE standard_signatures SET done=1 WHERE pool=? AND lower_slot=? AND signature=? AND done=0').run(pool,w.lower_slot,r.signature);assert(changed.changes===1,'STANDARD_WORK_UPDATE');

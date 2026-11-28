@@ -39,6 +39,10 @@ export function openDb(path){
  db.exec(`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS pool_state(pool TEXT PRIMARY KEY,anchor INTEGER NOT NULL,watermark INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS rpc_usage(day TEXT,method TEXT,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(day,method));
+ CREATE TABLE IF NOT EXISTS rpc_evidence(id INTEGER PRIMARY KEY,method TEXT NOT NULL,received_ms INTEGER NOT NULL,request_json TEXT NOT NULL,body_gzip BLOB NOT NULL,body_sha TEXT NOT NULL,body_bytes INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS rpc_evidence_method ON rpc_evidence(method);
+ CREATE TABLE IF NOT EXISTS rpc_evidence_links(kind TEXT NOT NULL,pool TEXT NOT NULL,object_key TEXT NOT NULL,evidence_id INTEGER NOT NULL REFERENCES rpc_evidence(id),PRIMARY KEY(kind,pool,object_key));
+ CREATE INDEX IF NOT EXISTS rpc_evidence_link_id ON rpc_evidence_links(evidence_id);
  CREATE TABLE IF NOT EXISTS snapshots(pool TEXT,slot INTEGER,observed_ms INTEGER,expected INTEGER,decoded INTEGER,raw BLOB,decoded_json BLOB,sha TEXT,PRIMARY KEY(pool,slot));
  CREATE TABLE IF NOT EXISTS snapshot_metrics(pool TEXT,slot INTEGER,observed_ms INTEGER,active_id INTEGER,bin_step INTEGER,mint_x TEXT,mint_y TEXT,fee_present INTEGER,active_present INTEGER,occupied_bins INTEGER,inventory_x TEXT,inventory_y TEXT,PRIMARY KEY(pool,slot));
  CREATE INDEX IF NOT EXISTS metrics_time ON snapshot_metrics(pool,observed_ms);

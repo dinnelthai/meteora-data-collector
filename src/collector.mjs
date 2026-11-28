@@ -2,6 +2,7 @@ import {assert,pack,hash,atomic,log} from './core.mjs';
 import {examine,bitmapAddress} from './protocol.mjs';
 import {saveSnapshotMetrics} from './quality.mjs';
 import {fetchIndexedJson} from './market-api.mjs';
+import {linkEvidence} from './rpc-evidence.mjs';
 export {transactions} from './standard-window.mjs';
 export function snapshotSlot(anchor,last,slot){
  assert(Number.isSafeInteger(anchor)&&Number.isSafeInteger(slot)&&slot>anchor,'SNAPSHOT_PRE_ANCHOR');
@@ -20,7 +21,7 @@ export async function snapshot(db,rpc,pool,hints){
   if(x.complete){
    if(slotStatus==='DUPLICATE_SLOT'){log(db,pool,'snapshot','DUPLICATE_SLOT',{slot:x.report.slot});return}
    const raw=pack({addresses,result}),decoded=pack(x.report);
-   const r=atomic(db,()=>{const ms=Date.now();const r=db.prepare('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?,?,?)').run(pool,x.report.slot,ms,x.report.expected,x.report.decoded,raw,decoded,hash(raw));if(r.changes)saveSnapshotMetrics(db,x.report,ms);return r});
+   const r=atomic(db,()=>{const ms=Date.now();const r=db.prepare('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?,?,?)').run(pool,x.report.slot,ms,x.report.expected,x.report.decoded,raw,decoded,hash(raw));if(r.changes){saveSnapshotMetrics(db,x.report,ms);linkEvidence(db,'snapshot',pool,x.report.slot,result)}return r});
    log(db,pool,'snapshot',r.changes?'OK':'DUPLICATE_SLOT',{slot:x.report.slot,expected:x.report.expected,decoded:x.report.decoded});
    return;
   }

@@ -2,6 +2,7 @@
 import {assert,atomic,pack,hash,log,BATCH_METHOD} from './core.mjs';
 import {resolveReadMessage} from './transaction-version.mjs';
 import {gunzipSync} from 'node:zlib';
+import {linkEvidence} from './rpc-evidence.mjs';
 const sig=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(v);
 export function parsePage(result,pool,w){
  assert(Array.isArray(result?.data)&&result.data.length<=100&&Object.hasOwn(result,'paginationToken'),'BATCH_RESPONSE');
@@ -44,7 +45,7 @@ export async function batchTransactions(db,rpc,pool,c){
    const r=p.rows[0],cached=db.prepare('SELECT raw,sha FROM blocks WHERE slot=?').get(r.slot);
    if(!cached){
     const b=await rpc('getBlock',[r.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:0}]);verifyBlock(b,r);
-    const raw=pack(b);db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(r.slot,raw,hash(raw));
+    const raw=pack(b);atomic(db,()=>{db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(r.slot,raw,hash(raw));linkEvidence(db,'block','',r.slot,b)});
    }
   }
   const checked=new Map();
@@ -58,9 +59,11 @@ export async function batchTransactions(db,rpc,pool,c){
   const raw=pack({request:params,result});
   atomic(db,()=>{
    db.prepare('INSERT INTO batch_pages VALUES(?,?,?,?,?)').run(pool,w.lower_slot,w.pages,raw,hash(raw));
+   linkEvidence(db,'batch_page',pool,w.lower_slot+':'+w.pages,result);
    for(const r of p.rows){
     const data=pack(r.tx);
     db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(pool,r.signature,r.slot,r.tx.blockTime,data,hash(data));
+    linkEvidence(db,'transaction',pool,r.signature,result);
     db.prepare('INSERT INTO batch_order VALUES(?,?,?,?,?,?)').run(pool,r.signature,r.slot,r.idx,w.lower_slot,w.pages);
    }
    db.prepare('UPDATE batch_windows SET token=?,pages=pages+1,total=total+?,last_slot=?,last_index=?,status=? WHERE pool=? AND lower_slot=?').run(p.token,p.rows.length,p.lastSlot,p.lastIndex,p.token===null?'COMPLETE':'PENDING',pool,w.lower_slot);
