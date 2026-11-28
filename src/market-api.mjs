@@ -6,12 +6,13 @@ const metric=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
 export const ACTIVE_POOL_PATH='/pools?'+new URLSearchParams({page:'1',page_size:'100',sort_by:'volume_1h:desc',filter_by:'is_blacklisted=false'}).toString();
 export async function fetchIndexedJson(path,{fetcher=fetch,limit=256*1024}={}){
  assert(path===ACTIVE_POOL_PATH||/^\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/ohlcv\?[a-z0-9_=&]+)?$/.test(path)||/^\/pools\?page=1&page_size=100&query=[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(path),'INDEX_PATH_INVALID');
- const res=await fetcher(BASE+path,{signal:AbortSignal.timeout(8000),redirect:'error'});
+ let res;
+ try{res=await fetcher(BASE+path,{signal:AbortSignal.timeout(8000),redirect:'error'})}catch{throw Error('INDEX_NETWORK_OR_TIMEOUT')}
  if(!res.ok)throw Error(res.status===429?'INDEX_RATE_LIMITED':res.status===404?'INDEX_NOT_FOUND':'INDEX_HTTP_ERROR');
  const reader=res.body?.getReader();assert(reader,'INDEX_EMPTY_BODY');
  const chunks=[];let size=0;
  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;assert(size<=limit,'INDEX_RESPONSE_TOO_LARGE');chunks.push(value)}}
- catch(e){await reader.cancel().catch(()=>{});throw e}finally{reader.releaseLock()}
+ catch(e){await reader.cancel().catch(()=>{});if(e?.message==='INDEX_RESPONSE_TOO_LARGE')throw e;throw Error('INDEX_NETWORK_OR_TIMEOUT')}finally{reader.releaseLock()}
  const bytes=new Uint8Array(size);let off=0;for(const c of chunks){bytes.set(c,off);off+=c.byteLength}
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))}catch{throw Error('INDEX_INVALID_JSON')}
 }

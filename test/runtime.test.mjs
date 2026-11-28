@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,closeSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync,closeSync,existsSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {remainingDayMs,retryDelay,actionFor,acquireLock,releaseExitedChild,heartbeatStale,atomicJson,readStatus,studyRoot,reportDir} from '../src/runtime.mjs';
 import {openDb,reserve,recordBudget} from '../src/core.mjs';
 import {buildReport} from '../src/report-core.mjs';
+import {reportJob} from '../src/report-lane.mjs';
 test('daily budget resumes by UTC day while total never resets',()=>{
  const db=openDb(':memory:');const c={quotaTotal:60,quotaDaily:40,costs:{getSlot:20}};
  try{reserve(db,c,'getSlot','2026-11-28');reserve(db,c,'getSlot','2026-11-28');
@@ -54,4 +55,20 @@ test('database-specific paths isolate reports and archive',()=>{
   assert.notEqual(studyRoot(a),studyRoot(b));assert.notEqual(reportDir(a),reportDir(b));
   assert.equal(reportDir(a),join(a+'.study','reports'));
  }finally{rmSync(d,{recursive:true,force:true})}
+});
+test('reportJob publishes latest and checkpoint reports in an isolated read-only child process',async()=>{
+ const d=mkdtempSync(join(tmpdir(),'collector-report-'));
+ const dbPath='data/test-report-'+process.pid+'-'+Date.now()+'.sqlite';
+ try{
+  const db=openDb(dbPath);
+  db.prepare('INSERT INTO meta VALUES(?,?)').run('startedMs',String(Date.now()-60000));
+  db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(Date.now()+60000));
+  db.close();
+  const cfgPath=join(d,'config.json'),latest=join(d,'latest.json'),checkpoint=join(d,'checkpoint.json');
+  writeFileSync(cfgPath,JSON.stringify({pools:['11111111111111111111111111111111'],provider:'alchemy',snapshotSeconds:15,transactionSeconds:60,indexSeconds:60,runDays:1,quotaTotal:1000,quotaDaily:1000,spacingMs:250,maxPages:1,maxTransactions:10,db:dbPath,costs:{getSlot:1,getMultipleAccounts:1,getSignaturesForAddress:1,getTransaction:1,getBlock:1}}));
+  const res=await reportJob(cfgPath,latest,checkpoint);
+  assert.equal(res.ok,true);
+  assert.equal(JSON.parse(readFileSync(latest,'utf8')).kind,'FORWARD_COLLECTION_ACCEPTANCE');
+  assert.equal(JSON.parse(readFileSync(checkpoint,'utf8')).kind,'FORWARD_COLLECTION_ACCEPTANCE');
+ }finally{rmSync(d,{recursive:true,force:true});for(const s of ['', '-wal', '-shm'])rmSync(dbPath+s,{force:true})}
 });

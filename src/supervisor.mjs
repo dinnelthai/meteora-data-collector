@@ -1,9 +1,11 @@
 import {spawn} from 'node:child_process';
 import {readFileSync,existsSync,closeSync,unlinkSync,mkdirSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {config,pause,reason,assert} from './core.mjs';
 import {acquireLock,atomicJson,readStatus,releaseExitedChild,heartbeatStale,retryDelay} from './runtime.mjs';
+const mainScript=fileURLToPath(new URL('./main.mjs',import.meta.url));
 const cfg=resolve(process.argv[2]??'config.json'),c=config(JSON.parse(readFileSync(cfg,'utf8')));
 const lock=c.db+'.supervisor.lock',workerLock=c.db+'.collector.lock',statusPath=c.db+'.status.json',supervisorPath=c.db+'.supervisor.json';
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
@@ -17,7 +19,7 @@ try{
  assert(!existsSync(workerLock),'WORKER_LOCK_PRESENT');
  while(!stopping){
   const started=Date.now();let result=null,watchdog=false;
-  child=spawn(process.execPath,['--env-file-if-exists=.env','src/main.mjs',cfg],{stdio:'inherit',env:{...process.env,COLLECTOR_RUN_OWNER:owner}});
+  child=spawn(process.execPath,['--env-file-if-exists=.env',mainScript,cfg],{stdio:'inherit',env:{...process.env,COLLECTOR_RUN_OWNER:owner}});
   const pid=child.pid;
   child.once('error',()=>{result={code:1,signal:null}});
   child.once('exit',(code,signal)=>{result={code,signal}});

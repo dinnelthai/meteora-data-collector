@@ -115,7 +115,7 @@ def source_fingerprint(db,pool,day,lo,hi,s):
     sql="""SELECT t.signature,t.slot,t.block_time,t.raw,t.sha,d.status,d.tx_index,d.swap_count,d.liquidity_count,d.gaps,d.raw_sha,d.report
       FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature
       WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=? ORDER BY t.slot,t.signature"""
-    for r in db.execute(sql,(pool,lo//1000,hi//1000,s["anchor"],s["watermark"])):
+    for r in db.execute(sql,(pool,lo//1000,(hi+999)//1000,s["anchor"],s["watermark"])):
         feed([r["signature"],r["slot"],r["block_time"],blob(r["raw"],r["sha"]),r["status"],r["tx_index"],r["swap_count"],r["liquidity_count"],r["gaps"],r["raw_sha"],blob(r["report"])])
     feed("indexed")
     for r in db.execute("SELECT observed_ms,raw,sha FROM indexed WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms",(pool,lo,hi)):
@@ -194,7 +194,7 @@ def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None):
         query="""SELECT t.*,d.status,d.tx_index,d.swap_count,d.liquidity_count,d.gaps,d.raw_sha,d.report
           FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature
           WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=? ORDER BY t.slot,t.signature"""
-        for r in db.execute(query,(pool,lo//1000,hi//1000,s["anchor"],s["watermark"])):
+        for r in db.execute(query,(pool,lo//1000,(hi+999)//1000,s["anchor"],s["watermark"])):
             tx=unpack(r["raw"],r["sha"]);require(tx["slot"]==r["slot"] and tx["transaction"]["signatures"][0]==r["signature"] and tx["blockTime"]==r["block_time"],"TX_IDENTITY")
             status=r["status"] or "PENDING"
             quality["tx_"+status]+=1

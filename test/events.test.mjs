@@ -14,6 +14,10 @@ test('legacy and rich fee remain distinct, only unique twins collapse',()=>{
  const b={...normalize({name:'Swap2Evt',data:{...data,amount_left:0n,mm_fee:7n,limit_order_fee:0n,fees_on_input:true,fees_on_token_x:true}},pool),source:'CPI',outerIndex:0};
  assert.equal(a.legacyFeeRaw,'9');assert.equal(a.mmFeeRaw,null);assert.equal(b.amountInRaw,(2n**60n).toString());assert.equal(b.feeToken,'X');
  assert.deepEqual(collapseTwin([a,b],1),[b]);assert.equal(collapseTwin([a,b],2).length,2);
+ const a1={...a,outerIndex:1},b1={...b,outerIndex:1};
+ assert.deepEqual(collapseTwin([a,b,a1,b1],2),[b,b1]);
+ assert.deepEqual(collapseTwin([a,b,a,b],2),[b,b]);
+ assert.deepEqual(collapseTwin([a,a1,b1],2),[a,b1]);
  assert.equal(normalize({name:'Swap',data},actor),null);
 });
 function fixture(){

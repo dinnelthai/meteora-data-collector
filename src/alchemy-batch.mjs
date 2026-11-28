@@ -1,6 +1,6 @@
 // Forward-only, provider-indexed transactions. Never request pre-anchor slots.
 import {assert,atomic,pack,hash,log,BATCH_METHOD} from './core.mjs';
-import {resolveReadMessage} from './transaction-version.mjs';
+import {resolveReadMessage,MAX_READ_TRANSACTION_VERSION} from './transaction-version.mjs';
 import {gunzipSync} from 'node:zlib';
 import {linkEvidence} from './rpc-evidence.mjs';
 const sig=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(v);
@@ -36,7 +36,7 @@ export async function batchTransactions(db,rpc,pool,c){
  // maxPages/maxTransactions are work bounds per lane invocation, not a reason to drop data.
  let invocationRows=0;
  for(let i=0;i<c.maxPages;i++){
-  const params={transactionDetails:'full',sortOrder:'asc',limit:100,commitment:'finalized',encoding:'json',maxSupportedTransactionVersion:0,filters:{slot:{gte:w.lower_slot+1,lte:w.upper_slot},status:'any'},...(w.token?{paginationToken:w.token}:{})};
+  const params={transactionDetails:'full',sortOrder:'asc',limit:100,commitment:'finalized',encoding:'json',maxSupportedTransactionVersion:MAX_READ_TRANSACTION_VERSION,filters:{slot:{gte:w.lower_slot+1,lte:w.upper_slot},status:'any'},...(w.token?{paginationToken:w.token}:{})};
   const result=await rpc(BATCH_METHOD,[pool,params]);
   const p=parsePage(result,pool,w);
   // Independently reconcile the first nonempty page in each window with a standard block call.
@@ -44,7 +44,7 @@ export async function batchTransactions(db,rpc,pool,c){
   if(w.total===0&&p.rows.length){
    const r=p.rows[0],cached=db.prepare('SELECT raw,sha FROM blocks WHERE slot=?').get(r.slot);
    if(!cached){
-    const b=await rpc('getBlock',[r.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:0}]);verifyBlock(b,r);
+    const b=await rpc('getBlock',[r.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:MAX_READ_TRANSACTION_VERSION}]);verifyBlock(b,r);
     const raw=pack(b);atomic(db,()=>{db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(r.slot,raw,hash(raw));linkEvidence(db,'block','',r.slot,b)});
    }
   }

@@ -4,6 +4,8 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openDb,reserve,txPage} from '../src/core.mjs';
+import {rpcClient} from '../src/rpc.mjs';
+import {fetchIndexedJson,ACTIVE_POOL_PATH} from '../src/market-api.mjs';
 import {bitmapIndexes} from '../src/bitmap.mjs';
 import {decodeMarketBin} from '../src/bin-version.mjs';
 test('quota persisted before requests and refuses excess',()=>{
@@ -20,4 +22,14 @@ test('forward slot window excludes prior and future signatures',()=>{
 test('bitmap and raw integer precision',()=>{
  const words=Array(16).fill(0n);words[8]=1n;assert.deepEqual(bitmapIndexes(words,null,null),[0]);
  const b={amount_x:1n,amount_y:2n,price:2n**100n,liquidity_supply:4n,fee_amount_x_per_token_stored:5n,fee_amount_y_per_token_stored:6n};assert.equal(decodeMarketBin(b,0,2).priceQ64Raw,(2n**100n).toString());
+});
+test('rpc and market api classify stream timeout and network failures',async()=>{
+ const db=openDb(':memory:');try{
+  const c={quotaTotal:100,quotaDaily:100,spacingMs:1,costs:{getSlot:10}};
+  const streamFail=async()=>({ok:true,body:{getReader:()=>({read:async()=>{throw new DOMException('timed out','TimeoutError')},cancel:async()=>{},releaseLock:()=>{}})}});
+  const rpc=rpcClient(db,c,'https://example.com',streamFail);
+  await assert.rejects(rpc('getSlot',[]),/RPC_NETWORK_OR_TIMEOUT/);
+  await assert.rejects(fetchIndexedJson(ACTIVE_POOL_PATH,{fetcher:async()=>{throw new TypeError('fetch failed')}}),/INDEX_NETWORK_OR_TIMEOUT/);
+  await assert.rejects(fetchIndexedJson(ACTIVE_POOL_PATH,{fetcher:streamFail}),/INDEX_NETWORK_OR_TIMEOUT/);
+ }finally{db.close()}
 });

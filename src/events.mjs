@@ -30,11 +30,18 @@ export function normalize(e,pool){
  if(e.name==='Rebalancing')Object.assign(r,{withdrawXRaw:uint(d.x_withdrawn_amount),withdrawYRaw:uint(d.y_withdrawn_amount),addXRaw:uint(d.x_added_amount),addYRaw:uint(d.y_added_amount),feeXRaw:uint(d.x_fee_amount),feeYRaw:uint(d.y_fee_amount),oldMinId:i32(d.old_min_id),oldMaxId:i32(d.old_max_id),newMinId:i32(d.new_min_id),newMaxId:i32(d.new_max_id),activeBinId:i32(d.active_bin_id)});
  return r;
 }
+const twinKeys=['pool','from','startBinId','endBinId','direction','amountInRaw','amountOutRaw','feeBpsFieldRaw','protocolFeeRaw','hostFeeRaw'];
 export function collapseTwin(rows,calls){
- if(calls!==1||rows.length!==2)return rows;
- const a=rows.find(x=>x.event==='Swap'),b=rows.find(x=>x.event==='Swap2Evt');
- if(!a||!b||a.source!==b.source||a.outerIndex!==b.outerIndex)return rows;
- return ['pool','from','startBinId','endBinId','direction','amountInRaw','amountOutRaw','feeBpsFieldRaw','protocolFeeRaw','hostFeeRaw'].every(k=>a[k]===b[k])?[b]:rows;
+ if(calls<1||rows.length<=calls)return rows;
+ const out=[];
+ for(let i=0;i<rows.length;i++){
+  const x=rows[i],y=rows[i+1];
+  if(y&&x.source===y.source&&x.outerIndex===y.outerIndex&&((x.event==='Swap'&&y.event==='Swap2Evt')||(x.event==='Swap2Evt'&&y.event==='Swap'))&&twinKeys.every(k=>x[k]===y[k])){
+   out.push(x.event==='Swap2Evt'?x:y);i++;continue;
+  }
+  out.push(x);
+ }
+ return out.length===calls?out:rows;
 }
 const instructionTypes=IDL.instructions.map(i=>({tag:Buffer.from(i.discriminator),name:i.name,poolIndex:i.accounts.findIndex(a=>a.name==='lb_pair')}));
 export const instructionKind=n=>/^swap(?:_|2|$)/.test(n)?'swap':/^add_liquidity/.test(n)?'AddLiquidity':/^remove_(?:all_)?liquidity/.test(n)?'RemoveLiquidity':/^rebalance_liquidity/.test(n)?'Rebalancing':/^initialize_position/.test(n)?'PositionCreate':/^claim_fee2?$/.test(n)?'ClaimFee':null;

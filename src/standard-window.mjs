@@ -1,6 +1,6 @@
 // Persist the fixed finalized window and paging progress before fetching transaction bodies.
 import {assert,atomic,pack,hash,log,txPage} from './core.mjs';
-import {resolveReadMessage} from './transaction-version.mjs';
+import {resolveReadMessage,MAX_READ_TRANSACTION_VERSION} from './transaction-version.mjs';
 import {gunzipSync} from 'node:zlib';
 import {linkEvidence} from './rpc-evidence.mjs';
 const sig=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(v);
@@ -62,13 +62,13 @@ export async function transactions(db,rpc,pool,c){
   let t=db.prepare('SELECT raw,sha FROM transactions WHERE pool=? AND signature=?').get(pool,r.signature);
   if(t){matchTransaction(unpack(t),r,pool)}
   else{
-   const value=await rpc('getTransaction',[r.signature,{commitment:'finalized',encoding:'json',maxSupportedTransactionVersion:0}]);matchTransaction(value,r,pool);
+   const value=await rpc('getTransaction',[r.signature,{commitment:'finalized',encoding:'json',maxSupportedTransactionVersion:MAX_READ_TRANSACTION_VERSION}]);matchTransaction(value,r,pool);
    const raw=pack(value);atomic(db,()=>{db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(pool,r.signature,r.slot,r.block_time,raw,hash(raw));linkEvidence(db,'transaction',pool,r.signature,value)});
   }
   const b=db.prepare('SELECT raw,sha FROM blocks WHERE slot=?').get(r.slot);
   if(b)matchBlock(unpack(b),r);
   else{
-   const value=await rpc('getBlock',[r.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:0}]);matchBlock(value,r);
+   const value=await rpc('getBlock',[r.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:MAX_READ_TRANSACTION_VERSION}]);matchBlock(value,r);
    const raw=pack(value);atomic(db,()=>{db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(r.slot,raw,hash(raw));linkEvidence(db,'block','',r.slot,value)});
   }
   atomic(db,()=>{

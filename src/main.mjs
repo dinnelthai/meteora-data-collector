@@ -7,6 +7,7 @@ import {decodePending} from './decode-lane.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
 import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor,reportDir} from './runtime.mjs';
 import {buildReport} from './report-core.mjs';
+import {reportJob} from './report-lane.mjs';
 import {finalizeStudy} from './finalize.mjs';
 import {archiveJob} from './archive-lane.mjs';
 import {discoveryConfig} from './pool-discovery.mjs';
@@ -69,25 +70,27 @@ try{
  const rpc=stop?null:rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard);
  const observationGuard=()=>assert(!stop&&Date.now()<ends,'STOP_REQUESTED');
  async function maintenance(){
-  let nextReport=0,nextArchive=0,archiveTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
+  let nextReport=0,nextArchive=0,archiveTask=null,reportTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
+  const beat=()=>{if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING')};
   while(!stop&&Date.now()<ends){
    try{
     requireDisk(c);
-    if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING');
-    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,runConfigPath,{cancelled:()=>cancelled||stop,heartbeat:()=>{if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING')}}).finally(()=>{archiveTask=null});}
-    if(Date.now()>=nextReport){
+    beat();
+    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,runConfigPath,{cancelled:()=>cancelled||stop,heartbeat:beat}).finally(()=>{archiveTask=null});}
+    if(!reportTask&&Date.now()>=nextReport){
      const day=new Date().toISOString().slice(0,10);
-     const report=buildReport(db,c);
-     atomicJson(join(reportDir(c.db),'latest.json'),report);
-     if(lastDaily!==day){
-      atomicJson(join(reportDir(c.db),'checkpoint-'+day+'.json'),report);
-      db.prepare("INSERT INTO meta VALUES('lastDailyReport',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(day);lastDaily=day;
-     }
+     const dir=reportDir(c.db),latest=join(dir,'latest.json'),checkpoint=lastDaily!==day?join(dir,'checkpoint-'+day+'.json'):null;
      nextReport=Date.now()+3600000;
+     reportTask=reportJob(runConfigPath,latest,checkpoint,{cancelled:()=>cancelled||stop,heartbeat:beat}).then(r=>{
+      if(r.ok){
+       if(checkpoint){db.prepare("INSERT INTO meta VALUES('lastDailyReport',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(day);lastDaily=day}
+      }else if(r.reason!=='REPORT_CANCELLED'){console.error('maintenance',r.reason);nextReport=Date.now()+60000}
+     }).finally(()=>{reportTask=null});
     }
    }catch(e){const r=reason(e);if(r==='DISK_LOW')stopNow(r);else{console.error('maintenance',r);nextReport=Date.now()+60000}}
    await pause(1000);
   }
+  if(reportTask)await reportTask;
   if(archiveTask)await archiveTask;
  }
  const maintenanceJob=maintenance();

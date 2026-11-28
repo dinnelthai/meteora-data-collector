@@ -2,9 +2,11 @@ import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {config,assert,reason} from './core.mjs';
 import {loadConfig,savePools,locked,view} from './dashboard-core.mjs';
+const supervisorScript=fileURLToPath(new URL('./supervisor.mjs',import.meta.url));
 const cfg=resolve(process.argv[2]??'config.json'),port=Number(process.env.DASHBOARD_PORT??8790);
 assert(Number.isInteger(port)&&port>=1024&&port<=65535,'PORT');
 const host='127.0.0.1:'+port,origin='http://'+host,token=randomBytes(32).toString('hex');
@@ -38,7 +40,7 @@ const server=createServer(async(req,res)=>{
    if(path==='/api/start'){
     assert(!child,'COLLECTOR_RUNNING');const c=config(loadConfig(cfg));assert(!locked(c),'COLLECTOR_LOCKED');
     assert(body.confirm===true,'CONFIRM_REQUIRED');
-    child=spawn(process.execPath,['src/supervisor.mjs',cfg],{stdio:'inherit',env:process.env});
+    child=spawn(process.execPath,[supervisorScript,cfg],{stdio:'inherit',env:process.env});
     const running=child;lastExit=null;
     running.once('error',()=>{if(child===running)child=null;lastExit={code:1,reason:'SPAWN_FAILED'}});
     running.once('exit',(code,signal)=>{if(child===running)child=null;lastExit={code,signal}});

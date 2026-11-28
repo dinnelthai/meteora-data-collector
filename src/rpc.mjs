@@ -10,7 +10,7 @@ export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{}){
   try{res=await fetcher(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:rid,method,params}),signal:AbortSignal.timeout(15000),redirect:'error'})}catch{throw Error('RPC_NETWORK_OR_TIMEOUT')}
   if(!res.ok){await res.body?.cancel().catch(()=>{});throw Error('RPC_HTTP_'+res.status)}
   const chunks=[];let bytes=0;const reader=res.body.getReader();
-  try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;assert(bytes<=32*1024*1024,'RPC_BODY_LIMIT');chunks.push(Buffer.from(value))}}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+  try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;assert(bytes<=32*1024*1024,'RPC_BODY_LIMIT');chunks.push(Buffer.from(value))}}catch(e){if(e?.message==='RPC_BODY_LIMIT')throw e;throw Error('RPC_NETWORK_OR_TIMEOUT')}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
   const body=Buffer.concat(chunks);let p;try{p=parseRpcJson(body)}catch(e){if(e?.message==='RPC_NUMBER_SOURCE_UNAVAILABLE')throw e;throw Error('RPC_JSON')}
   assert(p.jsonrpc==='2.0'&&p.id===rid&&!p.error&&Object.hasOwn(p,'result'),'RPC_RESPONSE');
   saveRpcEvidence(db,method,params,body,p.result);
