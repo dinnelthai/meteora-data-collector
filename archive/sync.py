@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from uuid import uuid4
 from pathlib import Path
 import pyarrow.parquet as pq
-from export import SCHEMAS, file_sha, require, canonical
+from export import SCHEMAS, file_sha, require, canonical, day_ms, DAY
 
 POOL=re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
 HEX=re.compile(r"[a-f0-9]{64}")
@@ -137,7 +137,7 @@ def study(db):
     ms=int(start[0])
     name="study-"+str(ms)+"-"+hashlib.sha256(canonical(pools).encode()).hexdigest()[:16]
     return ms,pools,name
-def run(c):
+def run(c,final=False):
     require(c.get("driveSyncEnabled") is True,"DRIVE_SYNC_NOT_ENABLED")
     dest=Path(c["driveRoot"]).expanduser()
     require(dest.is_absolute(),"DRIVE_ROOT_ABSOLUTE")
@@ -146,10 +146,14 @@ def run(c):
     dbpath=Path(c["db"]).resolve()
     src=dbpath.parent/"archive"
     require(not dest.resolve().is_relative_to(dbpath.parent.resolve()) and not dbpath.parent.resolve().is_relative_to(dest.resolve()),"DRIVE_SOURCE_OVERLAP")
-    with study_lock(dbpath):return sync_study(c,dbpath,src,dest)
-def sync_study(c,dbpath,src,dest):
+    with study_lock(dbpath):return sync_study(c,dbpath,src,dest,final)
+def sync_study(c,dbpath,src,dest,final=False):
     db=sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True)
-    try:ms,pools,name=study(db)
+    try:
+        ms,pools,name=study(db)
+        end=db.execute("SELECT v FROM meta WHERE k='endsMs'").fetchone()
+        end_ms=int(end[0]) if end else None
+        if final:require(end_ms is not None and ms<end_ms<=int(dt.datetime.now(dt.timezone.utc).timestamp()*1000),'STUDY_NOT_ENDED')
     finally:db.close()
     require(set(pools)==set(c["pools"]),"POOL_SCOPE_MISMATCH")
     study_dir=child_dir(child_dir(dest,'datasets'),name)
@@ -171,10 +175,17 @@ def sync_study(c,dbpath,src,dest):
             for day in sorted(root.iterdir()):
                 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",day.name):continue
                 date=dt.date.fromisoformat(day.name)
-                if date<first or date>=dt.datetime.now(dt.timezone.utc).date():continue
+                if date<first or (end_ms is not None and day_ms(day.name)>=end_ms):continue
+                today=dt.datetime.now(dt.timezone.utc).date()
+                if date>today or (date==today and not final):continue
                 folder(day)
                 for rev in sorted(day.glob("revision-*")):
                     if not (rev/"manifest.json").exists():continue
+                    if date==today or (end_ms is not None and day_ms(day.name)+DAY>end_ms):
+                        m=manifest(rev,pool,day.name,anchor)
+                        if not (m.get("fromMs")==day_ms(day.name) and m.get("untilMs")==end_ms and m.get("partialUtcDay") is True):
+                            require((pool,day.name,rev.name) not in published,"PUBLISHED_OUTSIDE_STUDY")
+                            continue
                     result=sync_revision(rev,study_dir,pool,day.name,anchor,(pool,day.name,rev.name) in published)
                     counts[result]+=1
                     entries.append(catalog_entry(study_dir/pool/day/rev.name,pool,day.name,anchor))
@@ -183,8 +194,8 @@ def sync_study(c,dbpath,src,dest):
             "catalog":f"datasets/{name}/catalog.json","catalogRevisions":len(catalog["revisions"]),
             "cloudUploadVerified":False}
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--config",default="config.json");a=p.parse_args()
-    try:print(json.dumps(run(json.loads(Path(a.config).read_text()))))
+    p=argparse.ArgumentParser();p.add_argument("--config",default="config.json");p.add_argument("--final",action="store_true");a=p.parse_args()
+    try:print(json.dumps(run(json.loads(Path(a.config).read_text()),a.final)))
     except Exception as e:
         # No paths, credentials or external error payloads in automated logs.
         print(json.dumps({"status":"FAILED","reason":str(e) if re.fullmatch(r"[A-Z_]+",str(e)) else "SYNC_FAILED"}))

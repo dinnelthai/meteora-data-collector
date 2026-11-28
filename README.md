@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.3）
+## 当前版本（0.9.4）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -66,7 +66,7 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 安装 Python 3.11+ 及 `pip install -r requirements-archive.txt`。手动运行 `python3 archive/export.py --config config.json`，或 `--day YYYY-MM-DD` 指定已结束的 UTC 日期。配置 archiveEnabled=true 后，采集进程每小时在独立子进程检查已结束日期（默认关闭，避免未安装依赖的环境反复报错）。可用 archivePython 指向虚拟环境 Python。无额外 RPC 请求。
 
-目录 data/archive/<pool>/<UTC day>/revision-<fingerprint>/，每版包含 bin_snapshots、pool_snapshots、swaps、liquidity_events、transactions、indexed 六张 Zstd Parquet 表与 manifest.json。原始链上整数以字符串保存；每行保留 SQLite 原始 gzip 证据 SHA256。未解码、部分解码、空日都明确记录；blockTime 缺失交易不能归入 UTC 日，计数在 sourceState.nullBlockTime。快照按本地接收 UTC，交易按链上 blockTime UTC。内容指纹 v2 对每日选定的源记录、实际压缩 blob 哈希、解码报告、事件状态及 Arrow schema 计算 SHA256，记录数不变的修正也生成新修订。单纯 watermark 前进且实际归档内容不变不生成副本。旧版归档保留；晚到交易/解码完成可生成新修订，不覆盖旧版；同一版本文件完整性校验后跳过。保留 SQLite，暂不清理原始证据；Parquet 是额外研究副本，不会立即释放原数据库空间。归档读取同一 SQLite 只读事务，长时间归档可能增加 WAL 空间。UTC 当天不自动导出，15天结束的最后一个未闭合日需次日手工归档。
+目录 data/archive/<pool>/<UTC day>/revision-<fingerprint>/，每版包含 bin_snapshots、pool_snapshots、swaps、liquidity_events、transactions、indexed 六张 Zstd Parquet 表与 manifest.json。原始链上整数以字符串保存；每行保留 SQLite 原始 gzip 证据 SHA256。未解码、部分解码、空日都明确记录；blockTime 缺失交易不能归入 UTC 日，计数在 sourceState.nullBlockTime。快照按本地接收 UTC，交易按链上 blockTime UTC。内容指纹 v3 对每日选定的源记录、实际压缩 blob 哈希、解码报告、事件状态及 Arrow schema 计算 SHA256，记录数不变的修正也生成新修订。单纯 watermark 前进且实际归档内容不变不生成副本。旧版归档保留；晚到交易/解码完成可生成新修订，不覆盖旧版；同一版本文件完整性校验后跳过。保留 SQLite，暂不清理原始证据；Parquet 是额外研究副本，不会立即释放原数据库空间。归档读取同一 SQLite 只读事务，长时间归档可能增加 WAL 空间。日常归档仅导出研究范围内完整已结束的 UTC 日；研究结束时 --final 自动归档最后一个不完整 UTC 日，按截止时间裁剪。
 
 数据集不预设 train/validation/test；字段与研究项目相近但不是其旧版 manifest/schema 的直接替代，后续需要 reader/转换适配。不要把多个 revision 合并成重复样本。当前仅合成测试，真实磁盘及吞吐未测。
 
@@ -85,6 +85,10 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 ## Google Drive 同步与 Colab
 
 可选本地挂载目录同步：设置 archiveEnabled=true、driveSyncEnabled=true、driveRoot（已有专用目录的绝对路径），并创建 opt-in 标记文件。每小时归档成功后只同步已校验的 Parquet 与 manifest；默认关闭，不自动上传。统一发布至 datasets/<study>/<pool>/<UTC day>/<revision>，每个 study 生成 catalog.json。详见 [数据生产契约](docs/data-warehouse.md)。采集器不依赖 Colab 或研究项目；[独立消费者读取示例](docs/colab.md) 仅供后续使用。未发布的残缺文件自动隔离至 .quarantine，复用完整临时文件并原子改名发布；已发布文件异常拒绝覆盖。同步采用本机 flock 单写者（macOS/Linux），不能跨设备协调。不提供云端上传完成保证。研究端必须显式选择 revision，不能自动拼接多个版本。
+
+## 研究周期收尾（P06）
+
+达到数据库固定 endsMs 后不再新增 RPC 请求；快照/REST 返回晚于截止时间不写入观测。先离线解码已提交 watermark 的全部待处理交易，再按研究日期范围归档（包含最终部分 UTC 日），然后同步已启用的 Drive。状态写入 meta.finalization 和报告，阶段 DRAINING / ARCHIVING / SYNCING，最后 FINALIZED_WITH_UNVERIFIED_TAIL、INCOMPLETE 或 RETRY_REQUIRED。最终 slot 未额外查询，未提交窗口和尾部缺口显式记录，绝不宣称链上完整。最后日期的 blockTime 是秒级精度，以毫秒截止向上取整为秒边界；不能证明墙钟精确归属。手动停止或额度/磁盘提前停止不冒充自然到期；重启已到期数据库只收尾，无需 RPC URL。失败可重新运行 npm run supervise；归档关闭则报告 INCOMPLETE。Drive 仅本地校验，不声明云端完成。Python 子进程 20 分钟超时，停止信号后终止；实际长跑性能待测。
 
 ## 边界及下一步
 

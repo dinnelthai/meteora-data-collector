@@ -8,6 +8,7 @@ const report={schemaVersion:1,kind:'FORWARD_COLLECTION_ACCEPTANCE',createdAt:new
 
  report.standardWindows=q('SELECT pool,status,count(*) AS windows,sum(pages) AS pages,sum(total) AS signatures,sum(processed) AS processed FROM standard_windows GROUP BY pool,status');
  report.standardPending=q("SELECT pool,lower_slot,upper_slot,pages,total,processed,status FROM standard_windows WHERE status!='COMPLETE'");
+ report.finalization=meta.finalization?JSON.parse(meta.finalization):null;
  report.rpcEvidence=evidenceCoverage(db);
  report.quality=buildQuality(db,c,meta);
  db.exec('COMMIT');return report;}catch(e){db.exec('ROLLBACK');throw e}

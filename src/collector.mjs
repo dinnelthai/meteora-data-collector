@@ -9,7 +9,7 @@ export function snapshotSlot(anchor,last,slot){
  assert(last==null||slot>=last,'SNAPSHOT_SLOT_REGRESSION');
  return last===slot?'DUPLICATE_SLOT':'NEW';
 }
-export async function snapshot(db,rpc,pool,hints){
+export async function snapshot(db,rpc,pool,hints,accept=()=>{}){
  const state=db.prepare('SELECT anchor FROM pool_state WHERE pool=?').get(pool);assert(state,'POOL_STATE');
  const last=db.prepare('SELECT max(slot) slot FROM snapshots WHERE pool=?').get(pool).slot;
  const minContextSlot=Math.max(state.anchor+1,last??0);
@@ -19,6 +19,7 @@ export async function snapshot(db,rpc,pool,hints){
   const slotStatus=snapshotSlot(state.anchor,last,result?.context?.slot);
   const x=examine(pool,addresses,result);hints.set(pool,x.required);
   if(x.complete){
+   accept();
    if(slotStatus==='DUPLICATE_SLOT'){log(db,pool,'snapshot','DUPLICATE_SLOT',{slot:x.report.slot});return}
    const raw=pack({addresses,result}),decoded=pack(x.report);
    const r=atomic(db,()=>{const ms=Date.now();const r=db.prepare('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?,?,?)').run(pool,x.report.slot,ms,x.report.expected,x.report.decoded,raw,decoded,hash(raw));if(r.changes){saveSnapshotMetrics(db,x.report,ms);linkEvidence(db,'snapshot',pool,x.report.slot,result)}return r});
@@ -30,7 +31,7 @@ export async function snapshot(db,rpc,pool,hints){
  }
  throw Error('DISCOVERY_NOT_CONVERGED');
 }
-export async function indexed(db,pool){
+export async function indexed(db,pool,accept=()=>{}){
  const p=await fetchIndexedJson('/pools/'+pool);assert(p.address===pool,'INDEX_POOL_ID');
- const raw=pack(p);db.prepare('INSERT INTO indexed VALUES(?,?,?,?)').run(pool,Date.now(),raw,hash(raw));log(db,pool,'indexed','OK');
+ accept();const raw=pack(p);db.prepare('INSERT INTO indexed VALUES(?,?,?,?)').run(pool,Date.now(),raw,hash(raw));log(db,pool,'indexed','OK');
 }

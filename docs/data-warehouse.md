@@ -40,3 +40,7 @@
 ## 修订与同步恢复（v0.9.3）
 
 修订内容指纹 v2 基于实际原始/解码 blob SHA256、记录元数据、固定 schema、IDL 与指纹契约版本。不是重新解码后的逻辑语义哈希，也不能反推原始解码器版本。旧 v1 修订保留；第一次 v2 归档会生成新 revision。扫描每日源记录会增加磁盘读取量，P09 待增量优化。同步同一研究数据库由本机 flock 互斥；完整临时文件可重用，残缺临时文件重传；未发布 revision 中旧损坏文件隔离到 .quarantine，正式 manifest 最后发布。已被 catalog 引用或已存在 manifest 的 revision 不自动修复/覆盖；缺失或损坏时停止并报告。隔离副本也可能被 Drive 客户端同步，占用额外空间，不进入 catalog。macOS/Linux 支持，实际 Drive 挂载的 rename 行为待联调。
+
+## 最终部分 UTC 日
+
+研究结束后 export.py --final 允许归档最后部分 UTC 日，manifest 含 fromMs、untilMs、partialUtcDay；指纹 v3 包含区间边界。sync.py --final 允许同步当日已截止部分分区，未到期不允许。日常任务不发布未截止日。最终报告标明待提交窗口、解码缺口和未验证尾部。云端完成仍需独立验证。

@@ -74,9 +74,9 @@ def state(db,pool,lo,hi):
     return {"anchor":p["anchor"],"watermark":p["watermark"],
       "snapshots":q("SELECT count(*) n,max(slot) maxSlot FROM snapshots WHERE pool=? AND observed_ms>=? AND observed_ms<?",bounds),
       "indexed":q("SELECT count(*) n,max(observed_ms) maxMs FROM indexed WHERE pool=? AND observed_ms>=? AND observed_ms<?",bounds),
-      "transactions":q("SELECT count(*) n,max(t.slot) maxSlot,count(d.signature) decoded FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=?",(pool,lo//1000,hi//1000,p["anchor"],p["watermark"])),
+      "transactions":q("SELECT count(*) n,max(t.slot) maxSlot,count(d.signature) decoded FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=?",(pool,lo//1000,(hi+999)//1000,p["anchor"],p["watermark"])),
       "nullBlockTime":db.execute("SELECT count(*) FROM transactions WHERE pool=? AND block_time IS NULL AND slot>? AND slot<=?",(pool,p["anchor"],p["watermark"])).fetchone()[0]}
-FINGERPRINT_VERSION=2
+FINGERPRINT_VERSION=3
 def source_fingerprint(db,pool,day,lo,hi,s):
     """Hash selected source contents and export schema inside the same read transaction."""
     h=hashlib.sha256()
@@ -90,7 +90,7 @@ def source_fingerprint(db,pool,day,lo,hi,s):
         return digest
     feed({"fingerprintVersion":FINGERPRINT_VERSION,"schemaVersion":1,"idlBlob":IDL,
           "schemas":{k:sha(v.serialize().to_pybytes()) for k,v in SCHEMAS.items()},
-          "pool":pool,"day":day,"sourceState":{k:v for k,v in s.items() if k!="watermark"}})
+          "pool":pool,"day":day,"fromMs":lo,"untilMs":hi,"sourceState":{k:v for k,v in s.items() if k!="watermark"}})
     feed("snapshots")
     for r in db.execute("SELECT slot,observed_ms,expected,decoded,raw,decoded_json,sha FROM snapshots WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms,slot",(pool,lo,hi)):
         feed([r["slot"],r["observed_ms"],r["expected"],r["decoded"],blob(r["raw"],r["sha"]),blob(r["decoded_json"])])
@@ -104,8 +104,11 @@ def source_fingerprint(db,pool,day,lo,hi,s):
     for r in db.execute("SELECT observed_ms,raw,sha FROM indexed WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms",(pool,lo,hi)):
         feed([r["observed_ms"],blob(r["raw"],r["sha"])])
     return h.hexdigest()
-def export_day(db,root,pool,day,min_free=0):
+def export_day(db,root,pool,day,min_free=0,final_end=None):
     lo=day_ms(day);hi=lo+DAY
+    if final_end is not None:
+        require(lo<final_end,"DAY_OUTSIDE_STUDY")
+        hi=min(hi,final_end)
     require(hi<=int(dt.datetime.now(dt.timezone.utc).timestamp()*1000),"UTC_DAY_NOT_CLOSED")
     require(pool.isascii() and pool.isalnum() and 32<=len(pool)<=44,"POOL_PATH")
     target=root/pool/day;target.mkdir(parents=True,exist_ok=True)
@@ -175,7 +178,7 @@ def export_day(db,root,pool,day,min_free=0):
             path=stage/(k+".parquet");pf=pq.ParquetFile(path)
             require(pf.metadata.num_rows==w.counts[k] and pf.schema_arrow.equals(SCHEMAS[k]),"PARQUET_VERIFY")
             files.append(dict(path=path.name,kind=k,rows=w.counts[k],bytes=path.stat().st_size,sha256=file_sha(path)))
-        m=dict(schemaVersion=1,kind="FORWARD_DAILY_OBSERVATIONS",pool=pool,day=day,createdAt=dt.datetime.now(dt.timezone.utc).isoformat(),fingerprint=fingerprint,fingerprintVersion=FINGERPRINT_VERSION,sourceState=s,quality=dict(quality),files=files,snapshotClock="LOCAL_RECEIPT_UTC",transactionClock="CHAIN_BLOCK_TIME_UTC",historyComplete=False,exactReplayReady=False,statisticalSufficiency="NOT_ASSESSED",rawEvidenceRetainedInSQLite=True)
+        m=dict(schemaVersion=1,kind="FORWARD_DAILY_OBSERVATIONS",pool=pool,day=day,createdAt=dt.datetime.now(dt.timezone.utc).isoformat(),fingerprint=fingerprint,fingerprintVersion=FINGERPRINT_VERSION,fromMs=lo,untilMs=hi,partialUtcDay=hi<lo+DAY,sourceState=s,quality=dict(quality),files=files,snapshotClock="LOCAL_RECEIPT_UTC",transactionClock="CHAIN_BLOCK_TIME_UTC",historyComplete=False,exactReplayReady=False,statisticalSufficiency="NOT_ASSESSED",rawEvidenceRetainedInSQLite=True)
         (stage/"manifest.json").write_text(json.dumps(m,indent=2)+"\n")
         name="revision-"+fingerprint
         require(not (target/name).exists(),"REVISION_CONFLICT")
@@ -186,7 +189,7 @@ def export_day(db,root,pool,day,min_free=0):
         if stage:shutil.rmtree(stage,ignore_errors=True)
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--config",default="config.json");p.add_argument("--day");p.add_argument("--output")
+    p.add_argument("--config",default="config.json");p.add_argument("--day");p.add_argument("--output");p.add_argument("--final",action="store_true")
     a=p.parse_args();c=json.loads(Path(a.config).read_text());path=Path(c["db"]).resolve()
     root=Path(a.output) if a.output else path.parent/"archive"
     db=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=10);db.row_factory=sqlite3.Row
@@ -194,14 +197,20 @@ def main():
         start=db.execute("SELECT v FROM meta WHERE k='startedMs'").fetchone()
         require(start is not None,"STUDY_NOT_STARTED")
         first=dt.datetime.fromtimestamp(int(start[0])/1000,dt.timezone.utc).date()
-        today=dt.datetime.now(dt.timezone.utc).date()
-        days=[dt.date.fromisoformat(a.day)] if a.day else [first+dt.timedelta(days=i) for i in range(min(31,(today-first).days))]
+        now=dt.datetime.now(dt.timezone.utc);today=now.date()
+        end=db.execute("SELECT v FROM meta WHERE k='endsMs'").fetchone()
+        require(end is not None,"STUDY_END_MISSING")
+        end_ms=int(end[0]);require(int(start[0])<end_ms<=int(start[0])+30*DAY,"STUDY_RANGE")
+        last=dt.datetime.fromtimestamp((end_ms-1)/1000,dt.timezone.utc).date()
+        if a.final:require(int(now.timestamp()*1000)>=end_ms,"STUDY_NOT_ENDED")
+        eligible=lambda d:first<=d<=last and (a.final or day_ms(d.isoformat())+DAY<=min(end_ms,int(now.timestamp()*1000)))
+        days=[dt.date.fromisoformat(a.day)] if a.day else [first+dt.timedelta(days=i) for i in range((last-first).days+1) if eligible(first+dt.timedelta(days=i))]
         results=[]
         for d in days:
-            require(first<=d<today,"DAY_OUTSIDE_STUDY")
+            require(eligible(d),"DAY_OUTSIDE_STUDY")
             for pool in c["pools"]:
                 if db.execute("SELECT 1 FROM pool_state WHERE pool=?",(pool,)).fetchone():
-                    results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3)))
-        print(json.dumps({"status":"OK","results":results}))
+                    results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3),end_ms if a.final else None))
+        print(json.dumps({"status":"OK","final":a.final,"endsMs":end_ms,"results":results}))
     finally:db.close()
 if __name__=="__main__":main()

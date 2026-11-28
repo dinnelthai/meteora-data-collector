@@ -7,17 +7,19 @@ import {decodePending} from './decode-lane.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
 import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor} from './runtime.mjs';
 import {buildReport} from './report-core.mjs';
+import {finalizeStudy} from './finalize.mjs';
 import {archiveJob} from './archive-lane.mjs';
 const configPath=process.argv[2]??'config.json';
 const c=config(JSON.parse(readFileSync(configPath,'utf8')));
-assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
+let cancelled=false;
 let fd,db,stop=false,stopReason='REQUESTED',ends=Infinity,rpcPausedUntil=0,heartbeatAt=0;
 const owner=process.env.COLLECTOR_RUN_OWNER??'direct',health={};
 function stopNow(r){stop=true;stopReason=r}
-process.on('SIGINT',()=>stopNow('SIGNAL'));
-process.on('SIGTERM',()=>stopNow('SIGNAL'));
+function signal(){cancelled=true;stopNow('SIGNAL')}
+process.on('SIGINT',signal);
+process.on('SIGTERM',signal);
 function guard(){assert(!stop&&Date.now()<ends,'STOP_REQUESTED');requireDisk(c);assert(Date.now()>=rpcPausedUntil,'QUOTA_EXHAUSTED_DAILY')}
 function handle(r){
  const action=actionFor(r);
@@ -43,7 +45,7 @@ try{
  if(mode)assert(mode.v===c.transactionMode,'STUDY_TRANSACTION_MODE_CHANGED');
  else {assert(c.transactionMode==='standard'||!db.prepare('SELECT 1 FROM transactions LIMIT 1').get(),'NEW_DB_REQUIRED_FOR_BATCH');db.prepare('INSERT INTO meta VALUES(?,?)').run('transactionMode',c.transactionMode)}
  let start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs');
- if(!start){db.prepare('INSERT INTO meta VALUES(?,?)').run('startedMs',String(Date.now()));start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs')}
+ if(!start){assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');db.prepare('INSERT INTO meta VALUES(?,?)').run('startedMs',String(Date.now()));start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs')}
  const cadence=JSON.stringify({snapshotSeconds:c.snapshotSeconds,indexSeconds:c.indexSeconds});
  const oldCadence=db.prepare("SELECT v FROM meta WHERE k='qualityCadence'").get();
  if(oldCadence)assert(oldCadence.v===cadence,'STUDY_CADENCE_CHANGED');else db.prepare('INSERT INTO meta VALUES(?,?)').run('qualityCadence',cadence);
@@ -51,15 +53,17 @@ try{
  ends=savedEnd?Number(savedEnd.v):Number(start.v)+c.runDays*86400000;
  if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
  if(Date.now()>=ends)stopNow('STUDY_PERIOD_ENDED');
- status(stop?'STOPPED':'STARTING');
- const rpc=rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard);
+ status(stop?'FINALIZING':'STARTING');
+ if(!stop)assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
+ const rpc=stop?null:rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard);
+ const observationGuard=()=>assert(!stop&&Date.now()<ends,'STOP_REQUESTED');
  async function maintenance(){
   let nextReport=0,nextArchive=0,archiveTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
   while(!stop&&Date.now()<ends){
    try{
     requireDisk(c);
     if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING');
-    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,configPath).finally(()=>{archiveTask=null});}
+    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,configPath,{cancelled:()=>cancelled||stop,heartbeat:()=>{if(Date.now()-heartbeatAt>=10000)status('RUNNING')}}).finally(()=>{archiveTask=null});}
     if(Date.now()>=nextReport){
      const day=new Date().toISOString().slice(0,10);
      const report=buildReport(db,c);
@@ -87,8 +91,8 @@ try{
    }
   }
   const hints=new Map(),lanes=c.pools.flatMap(pool=>[
-   {pool,name:'snapshot',every:c.snapshotSeconds,paid:true,fn:()=>snapshot(db,rpc,pool,hints)},
-   {pool,name:'indexed',every:c.indexSeconds,paid:false,fn:()=>indexed(db,pool)},
+   {pool,name:'snapshot',every:c.snapshotSeconds,paid:true,fn:()=>snapshot(db,rpc,pool,hints,observationGuard)},
+   {pool,name:'indexed',every:c.indexSeconds,paid:false,fn:()=>indexed(db,pool,observationGuard)},
    {pool,name:'transactions',every:c.transactionSeconds,paid:true,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
    {pool,name:'decode',every:10,paid:false,fn:()=>decodePending(db,pool,100)}
   ]).map(x=>({...x,next:0,failures:0}));
@@ -110,6 +114,11 @@ try{
   if(!stop)await Promise.all(lanes.map(lane));
   if(!stop)stopNow('STUDY_PERIOD_ENDED');
  }finally{if(!stop)stopNow('WORKER_EXIT');await maintenanceJob}
+ if(stopReason==='STUDY_PERIOD_ENDED'&&!cancelled){
+  const result=await finalizeStudy(db,c,configPath,{cancelled:()=>cancelled,checkDisk:()=>requireDisk(c),status});
+  log(db,null,'finalize',result.phase,{reason:result.reason});
+  if(result.phase==='RETRY_REQUIRED'&&!cancelled)process.exitCode=1;
+ }
  log(db,null,'study','STOP',{reason:stopReason});
  status('STOPPED');
  if(freeBytes(c.db)>=c.minFreeBytes)atomicJson(join(dirname(c.db),'reports','latest.json'),buildReport(db,c));
