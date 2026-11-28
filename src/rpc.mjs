@@ -5,7 +5,12 @@ const failoverError=r=>hardFailoverError(r)||r==='RPC_NETWORK_OR_TIMEOUT'||r==='
 export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
  const makeProfile=(p,ep)=>{
   const url=new URL(ep);assert(url.protocol==='https:','RPC_HTTPS_REQUIRED');
-  return {...p,url,transactionMode:p.transactionMode??c.transactionMode??'standard',next:0,cooldownUntil:0};
+  let authHeader=null;
+  if(url.username||url.password){
+   authHeader='Basic '+Buffer.from(decodeURIComponent(url.username)+':'+decodeURIComponent(url.password)).toString('base64');
+   url.username='';url.password='';
+  }
+  return {...p,url,authHeader,transactionMode:p.transactionMode??c.transactionMode??'standard',next:0,cooldownUntil:0};
  };
  const providers=[makeProfile({id:'primary',provider:c.provider,quotaDaily:c.quotaDaily,quotaTotal:c.quotaTotal,spacingMs:c.spacingMs,costs:c.costs},endpoint)];
  for(const fb of options.fallbacks??[])providers.push(makeProfile(fb,fb.endpoint));
@@ -16,7 +21,7 @@ export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
   await pause(Math.max(0,p.next-Date.now()));
   p.next=Date.now()+p.spacingMs;
   let res;const rid=++id;
-  try{res=await fetcher(p.url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:rid,method,params}),signal:AbortSignal.timeout(15000),redirect:'error'})}catch{throw Error('RPC_NETWORK_OR_TIMEOUT')}
+  try{res=await fetcher(p.url,{method:'POST',headers:{'content-type':'application/json',...(p.authHeader?{authorization:p.authHeader}:{})},body:JSON.stringify({jsonrpc:'2.0',id:rid,method,params}),signal:AbortSignal.timeout(15000),redirect:'error'})}catch{throw Error('RPC_NETWORK_OR_TIMEOUT')}
   if(!res.ok){await res.body?.cancel().catch(()=>{});throw Error('RPC_HTTP_'+res.status)}
   const chunks=[];let bytes=0;const reader=res.body.getReader();
   try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;assert(bytes<=32*1024*1024,'RPC_BODY_LIMIT');chunks.push(Buffer.from(value))}}catch(e){if(e?.message==='RPC_BODY_LIMIT')throw e;throw Error('RPC_NETWORK_OR_TIMEOUT')}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}

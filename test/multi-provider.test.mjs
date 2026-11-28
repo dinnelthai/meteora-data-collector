@@ -160,3 +160,20 @@ test('failover triggers on HTTP 401/402/403 banned or out-of-credit providers',a
   }finally{db.close()}
  }
 });
+
+test('URL credentials are converted into Basic Authorization header for Chainstack-style endpoints',async()=>{
+ const db=openDb(':memory:');
+ try{
+  const c=baseConfig();c.spacingMs=1;
+  let seenUrl='',seenAuth='';
+  const fetcher=async(url,init)=>{
+   seenUrl=url.toString();seenAuth=init.headers.authorization;
+   const body=JSON.parse(init.body);
+   return okRes(body.id,555);
+  };
+  const rpc=rpcClient(db,c,'https://user1:pass2@chainstack.example.com',fetcher);
+  assert.equal(await rpc('getSlot',[]),555);
+  assert.equal(seenUrl,'https://chainstack.example.com/');
+  assert.equal(seenAuth,'Basic '+Buffer.from('user1:pass2').toString('base64'));
+ }finally{db.close()}
+});
