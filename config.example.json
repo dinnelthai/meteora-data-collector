@@ -16,6 +16,9 @@
     "getMultipleAccounts": 20,
     "getSignaturesForAddress": 40,
     "getTransaction": 40,
-    "getBlock": 40
-  }
+    "getBlock": 40,
+    "getTransactionsForAddress": 100
+  },
+  "transactionMode": "standard",
+  "batchLagSlots": 64
 }

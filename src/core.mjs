@@ -10,6 +10,7 @@ export const hash=b=>createHash('sha256').update(b).digest('hex');
 export const pause=ms=>new Promise(r=>setTimeout(r,ms));
 export const addr=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v);
 export const METHODS=['getSlot','getMultipleAccounts','getSignaturesForAddress','getTransaction','getBlock'];
+export const BATCH_METHOD='getTransactionsForAddress';
 export function config(c){
  assert(Array.isArray(c.pools)&&c.pools.length>=1&&c.pools.length<=5&&new Set(c.pools).size===c.pools.length&&c.pools.every(addr),'POOL_CONFIG');
  assert(['alchemy','zan','custom','public'].includes(c.provider),'PROVIDER');
@@ -17,6 +18,12 @@ export function config(c){
  assert(c.snapshotSeconds>=10&&c.transactionSeconds>=15&&c.indexSeconds>=30&&c.runDays<=30&&c.spacingMs>=250&&c.maxPages<=100&&c.maxTransactions<=10000,'CONFIG_BOUNDS');
  assert(METHODS.every(k=>Number.isSafeInteger(c.costs?.[k])&&c.costs[k]>0),'COST_CONFIG');
  assert(typeof c.db==='string'&&c.db.startsWith('data/')&&!c.db.includes('..'),'DB_PATH');
+ c.transactionMode??='standard';
+ assert(['standard','alchemy-batch'].includes(c.transactionMode),'TRANSACTION_MODE');
+ if(c.transactionMode==='alchemy-batch'){
+  assert(c.provider==='alchemy'&&Number.isSafeInteger(c.costs[BATCH_METHOD])&&c.costs[BATCH_METHOD]>0,'BATCH_COST_OR_PROVIDER');
+  c.batchLagSlots??=64;assert(Number.isSafeInteger(c.batchLagSlots)&&c.batchLagSlots>=0&&c.batchLagSlots<=2048,'BATCH_LAG');
+ }
  return c;
 }
 export function openDb(path){
@@ -29,6 +36,9 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS snapshots(pool TEXT,slot INTEGER,observed_ms INTEGER,expected INTEGER,decoded INTEGER,raw BLOB,decoded_json BLOB,sha TEXT,PRIMARY KEY(pool,slot));
  CREATE TABLE IF NOT EXISTS transactions(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,signature));
  CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY,raw BLOB,sha TEXT);
+ CREATE TABLE IF NOT EXISTS batch_windows(pool TEXT,lower_slot INTEGER,upper_slot INTEGER,token TEXT,pages INTEGER,total INTEGER,last_slot INTEGER,last_index INTEGER,status TEXT,PRIMARY KEY(pool,lower_slot));
+ CREATE TABLE IF NOT EXISTS batch_pages(pool TEXT,lower_slot INTEGER,page INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,lower_slot,page));
+ CREATE TABLE IF NOT EXISTS batch_order(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,lower_slot INTEGER,page INTEGER,PRIMARY KEY(pool,signature),UNIQUE(pool,slot,tx_index));
  CREATE TABLE IF NOT EXISTS decoded_transactions(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,status TEXT,swap_count INTEGER,liquidity_count INTEGER,gaps TEXT,raw_sha TEXT,report BLOB,PRIMARY KEY(pool,signature));
  CREATE INDEX IF NOT EXISTS decoded_slot ON decoded_transactions(pool,slot);
  CREATE TABLE IF NOT EXISTS indexed(pool TEXT,observed_ms INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,observed_ms));
@@ -39,8 +49,8 @@ export function openDb(path){
 }
 export function atomic(db,fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
 export function reserve(db,c,method,day=utcDay()){
- assert(METHODS.includes(method),'READ_ONLY_METHOD');
- const cost=c.costs[method];
+ assert(METHODS.includes(method)||(method===BATCH_METHOD&&c.provider==='alchemy'&&c.transactionMode==='alchemy-batch'),'READ_ONLY_METHOD');
+ const cost=c.costs[method];assert(Number.isSafeInteger(cost)&&cost>0,'RPC_COST_INVALID');
  return atomic(db,()=>{
   const total=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage').get().n;
   const today=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage WHERE day=?').get(day).n;

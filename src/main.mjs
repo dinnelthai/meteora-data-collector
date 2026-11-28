@@ -4,6 +4,7 @@ import {config,openDb,assert,log,reason,pause,atomic} from './core.mjs';
 import {rpcClient} from './rpc.mjs';
 import {snapshot,transactions,indexed} from './collector.mjs';
 import {decodePending} from './decode-lane.mjs';
+import {batchTransactions} from './alchemy-batch.mjs';
 const c=config(JSON.parse(readFileSync(process.argv[2]??'config.json','utf8')));
 assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
@@ -15,6 +16,9 @@ try{
  const prior=db.prepare('SELECT v FROM meta WHERE k=?').get('identity');
  if(prior)assert(prior.v===identity,'STUDY_IDENTITY_CHANGED');
  else db.prepare('INSERT INTO meta VALUES(?,?)').run('identity',identity);
+ const mode=db.prepare('SELECT v FROM meta WHERE k=?').get('transactionMode');
+ if(mode)assert(mode.v===c.transactionMode,'STUDY_TRANSACTION_MODE_CHANGED');
+ else {assert(c.transactionMode==='standard'||!db.prepare('SELECT 1 FROM transactions LIMIT 1').get(),'NEW_DB_REQUIRED_FOR_BATCH');db.prepare('INSERT INTO meta VALUES(?,?)').run('transactionMode',c.transactionMode)}
  const rpc=rpcClient(db,c,process.env.SOLANA_RPC_URL);
  let start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs');
  if(!start){db.prepare('INSERT INTO meta VALUES(?,?)').run('startedMs',String(Date.now()));start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs')}
@@ -29,7 +33,7 @@ try{
  const hints=new Map(),lanes=c.pools.flatMap(pool=>[
   {pool,name:'snapshot',every:c.snapshotSeconds,fn:()=>snapshot(db,rpc,pool,hints)},
   {pool,name:'indexed',every:c.indexSeconds,fn:()=>indexed(db,pool)},
-  {pool,name:'transactions',every:c.transactionSeconds,fn:()=>transactions(db,rpc,pool,c)},
+  {pool,name:'transactions',every:c.transactionSeconds,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
   {pool,name:'decode',every:10,fn:()=>decodePending(db,pool,100)}
  ]).map(x=>({...x,next:0}));
  // Independent lanes, no overlapping invocation of the same lane; globally serialized RPC.

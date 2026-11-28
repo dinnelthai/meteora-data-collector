@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.2.0）
+## 当前版本（0.3.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -37,8 +37,15 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 采集进程每10秒解码最多100笔已提交 watermark 的交易，不额外请求 RPC。每笔原始交易和 block 校验 SHA256；成功、部分、失败链上交易和解码错误分开归档。旧 Swap 不把 legacy fee 冒充 MM fee；唯一兼容双事件才合并。PositionClose 不含池地址，暂不归因。事件仅是协议原始观测，不能证明完整性或精确 per-bin 成交。已有数据库重启自动建解码表；旧快照没有 feeState 字段，需另行从原始数据重新解码，不能补造。
 
+## Alchemy 批量模式（实验性）
+在新研究数据库的 config.json 中设置 provider=alchemy、transactionMode=alchemy-batch，配置 getTransactionsForAddress=100 CU（实际账单需核对）。不自动切换、不回退到其他付费供应商。旧标准模式数据继续使用原有配置；模式及成本配置绑定研究数据库。
+
+批量接口固定 finalized Slot 窗口 (watermark, head-64]，每页最多100笔，升序，保留失败链上交易。每页事务性保存原始压缩请求/响应、hash、交易、provider index、分页游标；只在明确返回 null token 时提交窗口。请求失败/进程重启继续未完成窗口；无需下载启动前数据。首个非空页面抽查一个完整区块签名列表，并核对已有缓存块，未核对的顺序标注 PROVIDER_INDEX_UNVERIFIED。64 slots 是索引滞后缓冲假设，不证明完整性。空窗口也只是供应商索引观测，不保证没有漏交易。实际格式、free-tier 可用性、索引滞后和 CU 消耗需在你的 RPC 上验收。若 token 失效，保留 pending 状态并报告，暂不自动丢弃/重扫。
+
+官方接口：https://www.alchemy.com/docs/chains/solana/solana-api-endpoints/get-transactions-for-address
+
 ## 边界及下一步
 
-目前使用标准 RPC 交易查询，而非尚未实测的 Alchemy 批量交易专有接口。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；尚未实现自动 Parquet/Drive 导出、市场状态覆盖、Web UI、自动进程监督。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
+默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；尚未实现自动 Parquet/Drive 导出、市场状态覆盖、Web UI、自动进程监督。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。

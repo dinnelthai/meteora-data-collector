@@ -38,12 +38,13 @@ export function collapseTwin(rows,calls){
 const instructionTypes=IDL.instructions.map(i=>({tag:Buffer.from(i.discriminator),name:i.name,poolIndex:i.accounts.findIndex(a=>a.name==='lb_pair')})).filter(i=>i.poolIndex>=0);
 const kind=n=>/^swap/i.test(n)?'swap':/^add_liquidity/i.test(n)?'AddLiquidity':/^remove_liquidity/i.test(n)?'RemoveLiquidity':/^rebalance_liquidity/i.test(n)?'Rebalancing':null;
 const fingerprint=r=>JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k])=>!['source','outerIndex','innerIndex'].includes(k))));
-export function decodeTransaction(pool,signature,tx,block){
+export function decodeTransaction(pool,signature,tx,block,providerIndex=null){
  assert(tx?.transaction?.signatures?.[0]===signature&&Number.isSafeInteger(tx.slot)&&tx.meta&&Object.hasOwn(tx.meta,'err'),'TX_IDENTITY');
- assert(Array.isArray(block?.signatures)&&new Set(block.signatures).size===block.signatures.length,'BLOCK_ORDER');
- const txIndex=block.signatures.indexOf(signature);assert(txIndex>=0,'BLOCK_TX_MISSING');
+ let txIndex,orderSource;
+ if(block){assert(Array.isArray(block.signatures)&&new Set(block.signatures).size===block.signatures.length,'BLOCK_ORDER');txIndex=block.signatures.indexOf(signature);assert(txIndex>=0,'BLOCK_TX_MISSING');if(providerIndex!==null)assert(txIndex===providerIndex,'BATCH_BLOCK_ORDER_MISMATCH');orderSource='BLOCK_SIGNATURES';}
+ else {assert(Number.isSafeInteger(providerIndex)&&providerIndex>=0&&tx.transactionIndex===providerIndex,'PROVIDER_INDEX');txIndex=providerIndex;orderSource='PROVIDER_INDEX_UNVERIFIED';}
  const {msg,meta,keys,version}=resolveReadMessage(tx);
- const base={pool,signature,slot:tx.slot,txIndex,blockTime:tx.blockTime??null,version,idlBlob:IDL_BLOB,success:meta.err===null};
+ const base={pool,signature,slot:tx.slot,txIndex,orderSource,blockTime:tx.blockTime??null,version,idlBlob:IDL_BLOB,success:meta.err===null};
  if(!base.success)return {...base,status:'FAILED_CHAIN_TRANSACTION',events:[],gaps:[]};
  const gaps=[],cpi=[],logs=[],calls={swap:0,AddLiquidity:0,RemoveLiquidity:0,Rebalancing:0};
  if(!Number.isSafeInteger(tx.blockTime))gaps.push('BLOCK_TIME_MISSING');
