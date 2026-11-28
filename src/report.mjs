@@ -1,0 +1,13 @@
+import {DatabaseSync} from 'node:sqlite';
+import {writeFileSync,mkdirSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {config} from './core.mjs';
+import {readFileSync} from 'node:fs';
+const c=config(JSON.parse(readFileSync(process.argv[2]??'config.json','utf8')));
+const db=new DatabaseSync(c.db,{readOnly:true});
+db.exec('BEGIN');
+const q=(sql,...args)=>db.prepare(sql).all(...args);
+const meta=Object.fromEntries(q('SELECT k,v FROM meta').map(r=>[r.k,r.v]));
+const report={schemaVersion:1,kind:'FORWARD_COLLECTION_ACCEPTANCE',createdAt:new Date().toISOString(),provider:c.provider,startedMs:Number(meta.startedMs),pools:q('SELECT * FROM pool_state'),coverage:q("SELECT pool,date(observed_ms/1000,'unixepoch') AS day,count(*) AS snapshots,sum(decoded*70) AS binRows,sum(expected) AS expectedArrays,sum(decoded) AS decodedArrays,min(observed_ms) AS firstMs,max(observed_ms) AS lastMs FROM snapshots GROUP BY pool,day"),transactions:q('SELECT t.pool,count(*) AS rawTransactions,count(b.slot) AS withBlock,min(t.slot) AS firstSlot,max(t.slot) AS lastSlot FROM transactions t LEFT JOIN blocks b ON b.slot=t.slot GROUP BY t.pool'),indexed:q('SELECT pool,count(*) AS observations FROM indexed GROUP BY pool'),usage:q('SELECT * FROM rpc_usage ORDER BY day,method'),events:q('SELECT pool,lane,status,count(*) AS count FROM logs GROUP BY pool,lane,status'),failures:q("SELECT pool,lane,json_extract(detail,'$.reason') AS reason,count(*) AS count FROM logs WHERE status='FAILED' GROUP BY pool,lane,reason"),recent:q('SELECT at,pool,lane,status,detail FROM logs ORDER BY id DESC LIMIT 100'),historyComplete:false,exactReplayReady:false,decodedSwapCoverage:'NOT_IMPLEMENTED',statisticalSufficiency:'NOT_ASSESSED'};
+db.exec('COMMIT');db.close();
+const out=process.argv[3]??'data/acceptance-'+Date.now()+'.json';mkdirSync(dirname(out),{recursive:true});writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});console.log(out);

@@ -1,0 +1,21 @@
+{
+  "pools": [],
+  "provider": "alchemy",
+  "snapshotSeconds": 15,
+  "transactionSeconds": 60,
+  "indexSeconds": 60,
+  "runDays": 15,
+  "quotaTotal": 24000000,
+  "quotaDaily": 1600000,
+  "spacingMs": 300,
+  "maxPages": 20,
+  "maxTransactions": 3000,
+  "db": "data/collector.sqlite",
+  "costs": {
+    "getSlot": 40,
+    "getMultipleAccounts": 20,
+    "getSignaturesForAddress": 40,
+    "getTransaction": 40,
+    "getBlock": 40
+  }
+}

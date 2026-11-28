@@ -1,0 +1,59 @@
+import {mkdirSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {gzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
+export const assert=(v,m)=>{if(!v)throw Error(m)};
+export const utcDay=()=>new Date().toISOString().slice(0,10);
+export const pack=v=>gzipSync(Buffer.from(JSON.stringify(v)));
+export const hash=b=>createHash('sha256').update(b).digest('hex');
+export const pause=ms=>new Promise(r=>setTimeout(r,ms));
+export const addr=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v);
+export const METHODS=['getSlot','getMultipleAccounts','getSignaturesForAddress','getTransaction','getBlock'];
+export function config(c){
+ assert(Array.isArray(c.pools)&&c.pools.length>=1&&c.pools.length<=5&&new Set(c.pools).size===c.pools.length&&c.pools.every(addr),'POOL_CONFIG');
+ assert(['alchemy','zan','custom','public'].includes(c.provider),'PROVIDER');
+ for(const k of ['snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions'])assert(Number.isSafeInteger(c[k])&&c[k]>0,'CONFIG_'+k);
+ assert(c.snapshotSeconds>=10&&c.transactionSeconds>=15&&c.indexSeconds>=30&&c.runDays<=30&&c.spacingMs>=250&&c.maxPages<=100&&c.maxTransactions<=10000,'CONFIG_BOUNDS');
+ assert(METHODS.every(k=>Number.isSafeInteger(c.costs?.[k])&&c.costs[k]>0),'COST_CONFIG');
+ assert(typeof c.db==='string'&&c.db.startsWith('data/')&&!c.db.includes('..'),'DB_PATH');
+ return c;
+}
+export function openDb(path){
+ mkdirSync(dirname(path),{recursive:true,mode:0o700});
+ const db=new DatabaseSync(path);
+ db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
+ db.exec(`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS pool_state(pool TEXT PRIMARY KEY,anchor INTEGER NOT NULL,watermark INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS rpc_usage(day TEXT,method TEXT,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(day,method));
+ CREATE TABLE IF NOT EXISTS snapshots(pool TEXT,slot INTEGER,observed_ms INTEGER,expected INTEGER,decoded INTEGER,raw BLOB,decoded_json BLOB,sha TEXT,PRIMARY KEY(pool,slot));
+ CREATE TABLE IF NOT EXISTS transactions(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,signature));
+ CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY,raw BLOB,sha TEXT);
+ CREATE TABLE IF NOT EXISTS indexed(pool TEXT,observed_ms INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,observed_ms));
+ CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY,at INTEGER,pool TEXT,lane TEXT,status TEXT,detail TEXT);
+ CREATE INDEX IF NOT EXISTS logs_time ON logs(at);
+ `);
+ return db;
+}
+export function atomic(db,fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
+export function reserve(db,c,method,day=utcDay()){
+ assert(METHODS.includes(method),'READ_ONLY_METHOD');
+ const cost=c.costs[method];
+ return atomic(db,()=>{
+  const total=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage').get().n;
+  const today=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM rpc_usage WHERE day=?').get(day).n;
+  assert(total+cost<=c.quotaTotal&&today+cost<=c.quotaDaily,'QUOTA_EXHAUSTED');
+  db.prepare('INSERT INTO rpc_usage VALUES(?,?,1,?) ON CONFLICT(day,method) DO UPDATE SET n=n+1,cost=cost+excluded.cost').run(day,method,cost);
+  return {total:total+cost,today:today+cost};
+ });
+}
+export function log(db,pool,lane,status,detail={}){
+ db.prepare('INSERT INTO logs(at,pool,lane,status,detail) VALUES(?,?,?,?,?)').run(Date.now(),pool,lane,status,JSON.stringify(detail));
+}
+export function reason(e){const m=e?.message;return typeof m==='string'&&/^[A-Z][A-Z0-9_]{1,100}$/.test(m)?m:'UNCLASSIFIED_FAILURE'}
+export function txPage(rows,upper,lower){
+ assert(Array.isArray(rows)&&rows.length<=1000,'SIGNATURE_PAGE');
+ let prev=Infinity;const selected=[];
+ for(const r of rows){assert(typeof r.signature==='string'&&Number.isSafeInteger(r.slot)&&r.slot>=0&&r.slot<=prev,'SIGNATURE_ORDER');prev=r.slot;if(r.slot>lower&&r.slot<=upper)selected.push(r)}
+ return {selected,reached:rows.some(r=>r.slot<=lower),before:rows.at(-1)?.signature??null};
+}
