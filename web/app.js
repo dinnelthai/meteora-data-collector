@@ -29,7 +29,7 @@ function quality(s){
  const root=clear($('quality')),q=s.report?.quality;
  if(!q?.pools?.length){panel(root,'等待验收报告').append(el('p','启动采集后生成真实覆盖指标。'));return}
  for(const p of q.pools){
-  const a=panel(root,short(p.pool)+' · 时间与事件覆盖'),g=el('div',null,'grid');a.append(g);
+  const a=panel(root,short(p.pool)+' · 时间与事件覆盖');a.append(el('p','报告时间：'+date(s.report.createdAt)));const g=el('div',null,'grid');a.append(g);
   metric(g,'Bin 覆盖',pct(p.snapshotTime.coveragePct));metric(g,'Meteora 覆盖',pct(p.indexedTime.coveragePct));metric(g,'最长缺口',fmt(p.snapshotTime.longestMissingMs/1000)+' s');metric(g,'MM Fee 字段覆盖',pct(p.transactions.richFeeCoveragePct));
   const h=el('div',null,'heat');for(const w of p.market.windows){const c=el('div',null,'cell '+w.state);c.title=date(w.startMs)+' '+w.state+' '+pct(w.coveragePct);h.append(c)}a.append(el('h2','小时市场状态 · 24格/行'),h);
   const legend=el('div',null,'legend');for(const k of ['UP','DOWN','RANGE','INSUFFICIENT']){const label=el('span');label.append(el('i',null,'cell '+k),document.createTextNode(k+' '+fmt(p.market.counts[k])));legend.append(label)}a.append(legend,el('p','仅为 Active Bin 价格代理的非重叠时间窗口，不代表独立样本或完整逐笔回放。'));
@@ -37,7 +37,7 @@ function quality(s){
  }
 }
 function quota(s){
- const root=clear($('quota')),u=s.live?.usage??[],day=new Date(s.at).toISOString().slice(0,10),today=sum(u.filter(r=>r.day===day),'cost'),total=sum(u,'cost');
+ const root=clear($('quota'));if(!s.live){panel(root,'尚无用量记录').append(el('p','等待采集数据库初始化。'));return}const u=s.live.usage,day=new Date(s.at).toISOString().slice(0,10),today=sum(u.filter(r=>r.day===day),'cost'),total=sum(u,'cost');
  for(const [name,n,max] of [['今日（UTC）',today,s.config.quotaDaily],['累计预算',total,s.config.quotaTotal]]){const a=panel(root,name);a.append(el('div',fmt(n)+' / '+fmt(max),'metric'));bar(a,n,max)}
  const p=panel(root,'按日期 / RPC 方法');table(p,['UTC 日期','方法','请求次数','估算费用'],u.map(r=>[r.day,r.method,r.n,r.cost]));p.append(el('p','本地预扣费用估算，非供应商账单。'));
 }

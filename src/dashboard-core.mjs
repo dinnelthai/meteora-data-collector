@@ -16,7 +16,7 @@ export function view(c,now=Date.now()){
  const report=readStatus(join(dirname(c.db),'reports','latest.json'));
  // Heartbeat status is not proof the process is alive; stale heartbeats are explicit.
  const heartbeatAgeMs=Number.isSafeInteger(runtime?.at)?Math.max(0,now-runtime.at):null;
- const reportMatches=report&&report.provider===c.provider&&Array.isArray(report.pools)&&report.pools.every(p=>c.pools.includes(p.pool));
+
  let live=null,dbError=null;
  if(existsSync(c.db)){
   let db;
@@ -28,5 +28,6 @@ export function view(c,now=Date.now()){
    db.exec('COMMIT');
   }catch{dbError='DB_READ_FAILED'}finally{db?.close()}
  }
+ const reportMatches=live&&Number.isSafeInteger(live.startedMs)&&report?.startedMs===live.startedMs&&report.provider===c.provider&&Array.isArray(report.pools)&&report.pools.every(p=>c.pools.includes(p.pool))&&report.transactionMode===(c.transactionMode??'standard');
  return {at:now,config:publicConfig(c),configured:!!c.pools?.length,locked:locked(c),hasDb:existsSync(c.db),runtime,supervisor,heartbeatAgeMs,heartbeatStale:heartbeatAgeMs!==null&&heartbeatAgeMs>30000&&runtime?.state!=='STOPPED',report:reportMatches?report:null,live,dbError};
 }
