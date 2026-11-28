@@ -37,6 +37,7 @@ try{
   if(failures>=10){update('RESTART_LIMIT');process.exitCode=1;break}
   const until=Date.now()+retryDelay(failures);
   while(!stopping&&Date.now()<until)await pause(1000);
+  if(stopping)update('STOPPED',{reason:'SIGNAL_DURING_BACKOFF'});
  }
 }catch(e){console.error(reason(e));process.exitCode=1}
 finally{if(child)child.kill('SIGTERM');if(fd!==undefined){closeSync(fd);unlinkSync(lock)}}

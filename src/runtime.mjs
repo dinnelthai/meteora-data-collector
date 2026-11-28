@@ -34,7 +34,7 @@ export function readLock(path){
 // Caller must have observed the exit of the specific child it spawned.
 export function releaseExitedChild(path,pid,owner){
  const lock=readLock(path);
- if(lock?.pid!==pid||lock.owner!==owner)return false;
+ if(!lock||!Number.isSafeInteger(pid)||lock.pid!==pid||lock.owner!==owner)return false;
  unlinkSync(path);return true;
 }
 export function readStatus(path){

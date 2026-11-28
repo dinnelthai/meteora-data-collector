@@ -20,6 +20,7 @@ test('owned locks and atomic status publication',()=>{
  const path=join(d,'lock'),fd=acquireLock(path,'owner');closeSync(fd);
  assert.throws(()=>acquireLock(path,'other'));assert.equal(releaseExitedChild(path,process.pid,'other'),false);assert.ok(existsSync(path));
  assert.equal(releaseExitedChild(path,process.pid,'owner'),true);
+ assert.equal(releaseExitedChild(path,undefined,'owner'),false);
  const out=join(d,'status.json');atomicJson(out,{pid:123,at:2000});assert.equal(readStatus(out).at,2000);
  assert.equal(heartbeatStale(readStatus(out),123,2500,1000,1000),false);
  assert.equal(heartbeatStale(readStatus(out),999,2500,1000,1000),true);
