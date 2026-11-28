@@ -8,7 +8,10 @@ import re
 import shutil
 import sqlite3
 import tempfile
-import fcntl
+try:import fcntl
+except ImportError:fcntl=None
+try:import msvcrt
+except ImportError:msvcrt=None
 from contextlib import contextmanager
 from uuid import uuid4
 from pathlib import Path
@@ -49,13 +52,26 @@ def child_dir(parent,name):
     return folder(p)
 @contextmanager
 def study_lock(dbpath):
-    """Serialize local manual/automatic sync; OS releases flock on crash."""
+    """Serialize local manual/automatic sync; OS releases lock on crash."""
     path=dbpath.with_name(dbpath.name+".drive-sync.lock")
     with path.open("a+b") as lock:
-        try:fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:raise ValueError("DRIVE_SYNC_BUSY")
-        try:yield
-        finally:fcntl.flock(lock.fileno(),fcntl.LOCK_UN)
+        if fcntl is not None:
+            try:fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:raise ValueError("DRIVE_SYNC_BUSY")
+            try:yield
+            finally:fcntl.flock(lock.fileno(),fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            lock.seek(0,os.SEEK_END)
+            if lock.tell()==0:lock.write(b"\0");lock.flush()
+            lock.seek(0)
+            try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            except OSError:raise ValueError("DRIVE_SYNC_BUSY")
+            try:yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
+        else:
+            yield
 
 def copy_verified(src,dst,digest,recover=False):
     """Only repair uncommitted revision files. Publish a verified temp by rename."""
