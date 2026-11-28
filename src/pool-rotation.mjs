@@ -65,11 +65,12 @@ export function applyTransition(db,action,anchor,at,d){
   addPool(db,action.pool,anchor,at,action.reason,d.maxActive);
  });
 }
-export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,discover=discoverPools,clock=Date.now,drainWindow=drainExistingWindow}){
+export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,discover=discoverPools,clock=Date.now,drainWindow=drainExistingWindow,onState}){
  const d=discoveryConfig(c);
  // Reattach persisted memberships before discovering replacements.
  for(const p of openIntervals(db))startPool(p.pool);
  while(running()){
+  onState?.({state:'RUNNING',lastAttemptAt:clock()});
   try{
    // Fixed pools are admitted even if the free REST discovery endpoint is unavailable.
    for(const pool of d.pinned)if(running()&&!openIntervals(db).some(p=>p.pool===pool)){
@@ -89,6 +90,7 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
     for(const p of report.plan.observedActive)db.prepare('UPDATE pool_intervals SET cold_streak=?,last_observed_ms=? WHERE pool=? AND exit_ms IS NULL').run(p.coldStreak,p.lastObservedMs,p.pool);
     log(db,null,'rotation','DISCOVERY',{candidates:report.candidates.length,missingActive:report.missingActive,actions:report.plan.actions});
    });
+   onState?.({state:'IDLE',failures:0,lastSuccessAt:clock(),lastError:null});
    for(const action of report.plan.actions){
     if(!running())break;
     const old=action.previousPool;
@@ -106,13 +108,14 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
      const anchor=await rpc('getSlot',[{commitment:'finalized'}]);
      if(!running())break;
      applyTransition(db,action,anchor,clock(),d);applied=true;startPool(action.pool);
-    }catch(e){const r=reason(e);log(db,action.pool,'rotation','FAILED',{reason:r});handle(r)}
+    }catch(e){const r=reason(e);onState?.({state:'FAILED',lastError:r});log(db,action.pool,'rotation','FAILED',{reason:r});handle(r)}
     finally{if(old&&!applied&&running())startPool(old)}
    }
-  }catch(e){const r=reason(e);log(db,null,'rotation','FAILED',{reason:r});handle(r)}
+  }catch(e){const r=reason(e);onState?.({state:'FAILED',lastError:r});log(db,null,'rotation','FAILED',{reason:r});handle(r)}
   const next=clock()+d.intervalSeconds*1000;
   while(running()&&clock()<next)await pause(Math.min(1000,next-clock()));
  }
+ onState?.({state:'STOPPED'});
 }
 export function finishIntervals(db,end){
  atomic(db,()=>{for(const p of openIntervals(db))closePool(db,p.pool,Math.max(p.entered_ms,end),'STUDY_PERIOD_ENDED',true)});

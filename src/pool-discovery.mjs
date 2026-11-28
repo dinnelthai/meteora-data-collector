@@ -13,10 +13,11 @@ export function discoveryConfig(c={}){
 }
 const nonnegative=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
 export function poolObservation(p,now=Date.now()){
+ const createdMs=Number.isSafeInteger(p?.created_at)&&p.created_at>0?(p.created_at>=1e12?p.created_at:p.created_at*1000):null;
  if(!addr(p?.address)||!addr(p.token_x?.address)||!addr(p.token_y?.address)||p.token_x.address===p.token_y.address||
-    typeof p.is_blacklisted!=='boolean'||!Number.isSafeInteger(p.created_at)||p.created_at<=0||p.created_at>Math.floor(now/1000)||
+    typeof p.is_blacklisted!=='boolean'||createdMs===null||createdMs>now||
     ![p.tvl,p.volume?.['1h'],p.volume?.['24h'],p.fees?.['1h']].every(nonnegative))return null;
- return {pool:p.address,mintX:p.token_x.address,mintY:p.token_y.address,createdMs:p.created_at*1000,blacklisted:p.is_blacklisted,tvl:p.tvl,volume1h:p.volume['1h'],volume24h:p.volume['24h'],fees1h:p.fees['1h']};
+ return {pool:p.address,mintX:p.token_x.address,mintY:p.token_y.address,createdMs,blacklisted:p.is_blacklisted,tvl:p.tvl,volume1h:p.volume['1h'],volume24h:p.volume['24h'],fees1h:p.fees['1h']};
 }
 export function eligible(p,d,now){return !!p&&!p.blacklisted&&p.tvl>=d.minTvl&&p.volume1h>=d.minVolume1h&&p.volume24h>=d.minVolume24h&&now-p.createdMs>=d.minAgeHours*HOUR}
 const rank=(a,b)=>b.volume1h-a.volume1h||b.fees1h-a.fees1h||b.tvl-a.tvl||a.pool.localeCompare(b.pool);

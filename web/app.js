@@ -23,7 +23,15 @@ function overview(s){
  p.append(el('div',elapsed==null?'尚未启动':(elapsed*100).toFixed(1)+'% · '+date(start)+' → '+date(end),'metric'));bar(p,elapsed,1);
  p.append(el('p','时间进度不是数据完整度。报告每小时刷新，心跳每10秒刷新。'));
  const a=panel(root,'采集池状态');table(a,['Pool','状态','Bin 快照','原始交易','Bin 时间覆盖','最新快照'],(s.config.dynamicPools?[...new Set([...s.config.pools,...(l?.pools??[]).map(x=>x.pool)])]:s.config.pools).map(pool=>{const b=l?.snapshots.find(x=>x.pool===pool),t=l?.transactions.find(x=>x.pool===pool),v=q.find(x=>x.pool===pool);return [short(pool),s.config.dynamicPools?((l?.poolIntervals??[]).some(x=>x.pool===pool&&x.exit_ms==null)?'在采':(l?.pools??[]).some(x=>x.pool===pool)?'已退出':'待启动'):(l?.pools??[]).some(x=>x.pool===pool)?'已初始化':'待启动',b?.n,t?.n,pct(v?.snapshotTime.coveragePct),date(b?.lastMs)]}));
- const lanes=panel(root,'采集服务');table(lanes,['采集任务','状态','最后成功','失败原因'],Object.entries(s.runtime?.lanes??{}).map(([k,v])=>[short(k.split(':')[0])+' / '+k.split(':')[1],v.state,date(v.lastSuccessAt),v.lastError]));
+ const lanes=panel(root,'采集服务');
+ const procParts=[];
+ if(s.runtime?.pid)procParts.push('Worker PID '+s.runtime.pid);
+ if(s.supervisor?.pid)procParts.push('Supervisor PID '+s.supervisor.pid+'（重启 '+fmt(s.supervisor.restarts??0)+' 次）');
+ if(s.heartbeatAgeMs!=null)procParts.push('上次心跳 '+Math.round(s.heartbeatAgeMs/1000)+' 秒前');
+ if(procParts.length)lanes.append(el('p',procParts.join(' · ')));
+ table(lanes,['采集任务','状态','最后成功','失败原因'],Object.entries(s.runtime?.lanes??{}).map(([k,v])=>{const [scope,name]=k.split(':');return [(scope==='system'?'系统':short(scope))+' / '+name,v.state,date(v.lastSuccessAt),v.lastError]}));
+ const failedLogs=(l?.logs??[]).filter(x=>x.status==='FAILED').slice(0,5);
+ if(failedLogs.length){const errPanel=panel(root,'最近异常（实时日志）');table(errPanel,['时间','池','任务','详情'],failedLogs.map(r=>[date(r.at),r.pool?short(r.pool):'系统',r.lane,r.detail]))}
 }
 function quality(s){
  const root=clear($('quality')),q=s.report?.quality;
@@ -66,7 +74,7 @@ function pools(s){
 }
 const pages={overview,pools,settings,quality,quota,exports:exportsView};
 function render(s){$('status').textContent=s.heartbeatStale?'心跳过期':s.runtime?.state??(s.ownedRunning?'启动中':'未启动');$('start').disabled=busy||!s.setup?.ready||s.locked||s.ownedRunning;if(!s.ownedRunning&&s.setup?.error)$('notice').textContent='无法启动：'+s.setup.error+'，请打开配置。';else if(s.startError||s.supervisor?.reason&&['RESTART_BACKOFF','RESTART_LIMIT'].includes(s.supervisor.state))$('notice').textContent='采集启动失败：'+(s.startError??s.supervisor.reason);else if(s.lastExit?.code)$('notice').textContent='采集已退出：'+(s.lastExit.reason??s.lastExit.code);$('setup-link').hidden=!!s.setup?.ready;$('stop').disabled=busy||!s.ownedRunning;$('updated').textContent='本地状态更新时间 '+date(s.at)+(s.dbError?' · '+s.dbError:'');pages[tab](s)}
-async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('STATE_FAILED');state=await r.json();render(state)}catch{$('notice').textContent='无法连接本地采集管理服务'}}
+async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('STATE_FAILED');state=await r.json();if($('notice').textContent==='无法连接本地采集管理服务')$('notice').textContent='';render(state)}catch{$('notice').textContent='无法连接本地采集管理服务'}}
 async function action(path,body){if(busy||!state)return;busy=true;render(state);try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Collector-Token':state.token},body:JSON.stringify(body)}),v=await r.json();if(!r.ok)throw Error(v.error);$('notice').textContent=v.status??'配置已保存';if(path==='/api/settings'){dirty=false;$('rpc-url').value=''}}catch(e){$('notice').textContent=e.message}finally{busy=false;await refresh()}}
 function navigate(next,{push=false}={}){
  tab=Object.hasOwn(titles,next)?next:'overview';

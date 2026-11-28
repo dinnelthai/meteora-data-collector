@@ -136,7 +136,9 @@ try{
     const job=jobs.get(pool);if(!job)return;
     job.active=false;await job.promise;jobs.delete(pool);hints.delete(pool);
    };
-   try{await rotatePools({db,c,rpc,startPool,stopPool,running,handle})}
+   health['system:rotation']={state:'IDLE',failures:0,lastSuccessAt:null,lastAttemptAt:null,lastError:null};
+   const onRotationState=patch=>{const h=health['system:rotation'];if(patch.state==='FAILED')h.failures=(h.failures??0)+1;Object.assign(h,patch)};
+   try{await rotatePools({db,c,rpc,startPool,stopPool,running,handle,onState:onRotationState})}
    finally{await Promise.all([...jobs.keys()].map(stopPool))}
   }else if(!stop)await Promise.all(c.pools.flatMap(makeLanes).map(l=>lane(l)));
   if(!stop)stopNow('STUDY_PERIOD_ENDED');

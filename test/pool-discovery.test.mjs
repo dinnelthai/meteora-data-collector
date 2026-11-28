@@ -6,7 +6,7 @@ const A='A'.repeat(32),B='B'.repeat(32),C='C'.repeat(32),D='D'.repeat(32),X='X'.
 const row=(address,volume=30000,extra={})=>({address,token_x:{address:X},token_y:{address:Y},created_at:Math.floor((now-48*H)/1000),is_blacklisted:false,tvl:30000,volume:{'1h':volume,'24h':200000},fees:{'1h':100},...extra});
 const d=discoveryConfig({pools:[A],discovery:{maxActive:2}});
 test('rank only valid mature liquid active pools with stable ties',()=>{
- const r=rankedCandidates({data:[row(B,20000),row(C,30000),row(D,40000,{tvl:1000}),row(A,90000,{created_at:now/1000}),{address:'bad'}]},d,now);
+ const r=rankedCandidates({data:[row(B,20000),row(C,30000,{created_at:now-48*H}),row(D,40000,{tvl:1000}),row(A,90000,{created_at:now/1000}),{address:'bad'}]},d,now);
  assert.deepEqual(r.candidates.map(x=>x.pool),[C,B]);assert.equal(r.rejected.length,3);
  assert.throws(()=>rankedCandidates({data:[{address:B}]},d,now),/DISCOVERY_NO_VALID_ROWS/);
  assert.throws(()=>rankedCandidates({data:[row(B),row(B)]},d,now),/DISCOVERY_DUPLICATE_POOL/);
