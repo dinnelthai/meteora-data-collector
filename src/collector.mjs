@@ -42,7 +42,7 @@ export async function transactions(db,rpc,pool,c){
  for(const r of [...found.values()].sort((a,b)=>a.slot-b.slot)){
   if(!db.prepare('SELECT 1 FROM transactions WHERE pool=? AND signature=?').get(pool,r.signature)){
    const t=await rpc('getTransaction',[r.signature,{commitment:'finalized',encoding:'json',maxSupportedTransactionVersion:0}]);
-   assert(t?.slot===r.slot&&t.transaction?.signatures?.[0]===r.signature&&t.meta,'TRANSACTION_MISSING_OR_MISMATCH');
+   assert(t?.slot===r.slot&&t.transaction?.signatures?.[0]===r.signature&&t.meta&&JSON.stringify(t.meta.err)===JSON.stringify(r.err)&&t.blockTime===r.blockTime,'TRANSACTION_MISSING_OR_MISMATCH');
    const raw=pack(t);db.prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?)').run(pool,r.signature,r.slot,t.blockTime??null,raw,hash(raw));
   }
   if(!db.prepare('SELECT 1 FROM blocks WHERE slot=?').get(r.slot)){

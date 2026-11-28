@@ -29,6 +29,8 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS snapshots(pool TEXT,slot INTEGER,observed_ms INTEGER,expected INTEGER,decoded INTEGER,raw BLOB,decoded_json BLOB,sha TEXT,PRIMARY KEY(pool,slot));
  CREATE TABLE IF NOT EXISTS transactions(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,signature));
  CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY,raw BLOB,sha TEXT);
+ CREATE TABLE IF NOT EXISTS decoded_transactions(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,status TEXT,swap_count INTEGER,liquidity_count INTEGER,gaps TEXT,raw_sha TEXT,report BLOB,PRIMARY KEY(pool,signature));
+ CREATE INDEX IF NOT EXISTS decoded_slot ON decoded_transactions(pool,slot);
  CREATE TABLE IF NOT EXISTS indexed(pool TEXT,observed_ms INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,observed_ms));
  CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY,at INTEGER,pool TEXT,lane TEXT,status TEXT,detail TEXT);
  CREATE INDEX IF NOT EXISTS logs_time ON logs(at);

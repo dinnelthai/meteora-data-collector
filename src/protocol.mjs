@@ -9,7 +9,8 @@ export const PROGRAM=new PublicKey('LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo'
 export const IDL_BLOB='6715f5cf19dffa8651a185ac0dd823218c6a2a75';
 const bytes=readFileSync(new URL('../vendor/dlmm.json',import.meta.url));
 assert(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex')===IDL_BLOB,'IDL_HASH');
-const coder=new anchor.BorshAccountsCoder(JSON.parse(bytes));
+export const IDL=JSON.parse(bytes);
+const coder=new anchor.BorshAccountsCoder(IDL);
 const pk=x=>new PublicKey(x).toBase58();
 const pda=(seed,pool,extra=[])=>PublicKey.findProgramAddressSync([Buffer.from(seed),new PublicKey(pool).toBuffer(),...extra],PROGRAM)[0].toBase58();
 export const bitmapAddress=pool=>pda('bitmap',pool);
@@ -17,7 +18,12 @@ export function binAddress(pool,index){const b=Buffer.alloc(8);b.writeBigInt64LE
 const int=v=>{const n=Number(v.toString());assert(Number.isSafeInteger(n),'INTEGER');return n};
 function decode(account,name){assert(account?.owner===PROGRAM.toBase58()&&!account.executable&&account.data?.[1]==='base64','ACCOUNT_OWNER_OR_LAYOUT');return coder.decode(name,Buffer.from(account.data[0],'base64'))}
 function mint(a){assert(a&&['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'].includes(a.owner)&&a.data?.[1]==='base64','MINT_OWNER');const b=Buffer.from(a.data[0],'base64');assert(b.length>=82&&b[45]===1,'MINT_LAYOUT');return b[44]}
-const rawJson=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString():x));
+const fields=(obj,keys)=>Object.fromEntries(keys.map(k=>{const v=obj[k];assert(v!=null,'FEE_PARAMETER_MISSING');return [k,typeof v==='number'?int(v):v.toString()]}));
+export function feeState(pair){return {
+ static:fields(pair.parameters,['base_factor','filter_period','decay_period','reduction_factor','variable_fee_control','max_volatility_accumulator','min_bin_id','max_bin_id','protocol_share','base_fee_power_factor','function_type','collect_fee_mode']),
+ variable:fields(pair.v_parameters,['volatility_accumulator','volatility_reference','index_reference','last_update_timestamp']),
+ lastUpdatedAtRaw:pair.last_updated_at.toString(),poolStatus:int(pair.status)
+}};
 export function examine(pool,addresses,result){
  assert(Number.isSafeInteger(result?.context?.slot)&&Array.isArray(result.value)&&result.value.length===addresses.length,'ACCOUNT_CONTEXT');
  const map=new Map(addresses.map((a,i)=>[a,result.value[i]]));
@@ -37,5 +43,5 @@ export function examine(pool,addresses,result){
   arrays.push({...e,version,bins:ba.bins.map((b,i)=>decodeMarketBin(b,e.index*70+i,version))});
  }
  const complete=map.has(bitmap)&&!!map.get(mintX)&&!!map.get(mintY)&&expected.length===arrays.length;
- return {required,complete,report:{pool,slot:result.context.slot,idlBlob:IDL_BLOB,mintX,mintY,decimalsX:map.get(mintX)?mint(map.get(mintX)):null,decimalsY:map.get(mintY)?mint(map.get(mintY)):null,activeId:int(pair.active_id),binStep:int(pair.bin_step),expected:expected.length,decoded:arrays.length,arrays,scope:'BITMAP_MARKED_ARRAYS_ONLY',exactReplayReady:false}};
+ return {required,complete,report:{pool,slot:result.context.slot,idlBlob:IDL_BLOB,mintX,mintY,decimalsX:map.get(mintX)?mint(map.get(mintX)):null,decimalsY:map.get(mintY)?mint(map.get(mintY)):null,activeId:int(pair.active_id),binStep:int(pair.bin_step),feeState:feeState(pair),expected:expected.length,decoded:arrays.length,arrays,scope:'BITMAP_MARKED_ARRAYS_ONLY',exactReplayReady:false}};
 }

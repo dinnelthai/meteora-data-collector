@@ -3,6 +3,7 @@ import {dirname} from 'node:path';
 import {config,openDb,assert,log,reason,pause,atomic} from './core.mjs';
 import {rpcClient} from './rpc.mjs';
 import {snapshot,transactions,indexed} from './collector.mjs';
+import {decodePending} from './decode-lane.mjs';
 const c=config(JSON.parse(readFileSync(process.argv[2]??'config.json','utf8')));
 assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
@@ -28,7 +29,8 @@ try{
  const hints=new Map(),lanes=c.pools.flatMap(pool=>[
   {pool,name:'snapshot',every:c.snapshotSeconds,fn:()=>snapshot(db,rpc,pool,hints)},
   {pool,name:'indexed',every:c.indexSeconds,fn:()=>indexed(db,pool)},
-  {pool,name:'transactions',every:c.transactionSeconds,fn:()=>transactions(db,rpc,pool,c)}
+  {pool,name:'transactions',every:c.transactionSeconds,fn:()=>transactions(db,rpc,pool,c)},
+  {pool,name:'decode',every:10,fn:()=>decodePending(db,pool,100)}
  ]).map(x=>({...x,next:0}));
  // Independent lanes, no overlapping invocation of the same lane; globally serialized RPC.
  async function lane(l){
