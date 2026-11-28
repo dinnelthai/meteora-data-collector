@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.6.0）
+## 当前版本（0.7.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -39,7 +39,7 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 每日额度耗尽暂停付费 RPC 至下一个 UTC 日期（泰国时间07:00），免费索引及本地解码继续；累计额度耗尽或可用磁盘低于 minFreeBytes（默认2 GiB）停止服务，不自动追加额度。研究结束时间首次写入数据库，不因重启而顺延。每次请求仍先扣估算费用，实际账单需核对。失败 lane 指数退避；无自动供应商切换。
 
-状态文件 data/collector.sqlite.status.json 每10秒刷新（含 lane 心跳、失败原因、剩余磁盘、暂停时间）；监督状态 data/collector.sqlite.supervisor.json。data/reports/latest.json 每小时更新，checkpoint-YYYY-MM-DD.json 每UTC日首次检查时生成累计快照（并非完整昨日统计）。手动 npm run report 仍可使用。无云端告警、开机自启或 GUI。监督进程和网络仍需真实长跑验收。
+状态文件 data/collector.sqlite.status.json 每10秒刷新（含 lane 心跳、失败原因、剩余磁盘、暂停时间）；监督状态 data/collector.sqlite.supervisor.json。data/reports/latest.json 每小时更新，checkpoint-YYYY-MM-DD.json 每UTC日首次检查时生成累计快照（并非完整昨日统计）。手动 npm run report 仍可使用。无云端告警或开机自启。监督进程和网络仍需真实长跑验收。
 
 ## 事件解码与质量
 
@@ -66,8 +66,14 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 快照新增轻量 metrics 表：已占用 Bin 数、X/Y 原始库存和 active bin / fee 参数覆盖。库存变化不等于 LP 净流量。解码新增 tx_metrics：只统计 DECODED_UNVERIFIED 的原始事件，按 X/Y 分别累加成交原始量、LP 新增与撤出、调仓次数；不把 X/Y 或跨池单位相加，不推断缺失手续费。报告按交易 blockTime UTC 日聚合，缺失时间和部分/失败/待解码单列。所有衍生统计不消耗 RPC，不提供统计充分性或精确回放保证。旧数据库的历史快照/已解码交易没有 metrics，报告标记缺失，不伪造；后续可离线重算。采集频率锁定研究数据库，避免改变覆盖率分母。报告中的行情阈值是初始诊断规则，不是策略参数。
 
+## 本地 Web 管理台
+
+运行 `npm run dashboard`，访问 http://127.0.0.1:8790（可用 DASHBOARD_PORT 修改）。五个页面：总览、采集池、数据质量、RPC 额度、日志与导出。允许在新数据库前配置池地址，其他参数和 RPC URL 仍在 config.json / .env 中配置。启动按钮需确认，会启动 supervisor；停止只管理该 Dashboard 自己启动的进程。已有终端进程可查看，不能从此处停止。不要同时启动两个进程。退出 Dashboard 会请求其子进程停止；macOS 可用 caffeinate -i npm run dashboard。
+
+状态每10秒刷新，数据质量使用每小时的报告，明确显示报告时间，不填充模拟数据。只监听 loopback，固定 Host、同源写请求及随机 action token；不提供远程部署或多用户认证。真实运行/UI 浏览器验收仍待完成。
+
 ## 边界及下一步
 
-默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，已增加基础市场状态覆盖，尚未实现 Drive 导出、Web UI。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
+默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，已增加基础市场状态覆盖，已实现本地 Web UI 基础版，尚未实现 Drive 导出。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。

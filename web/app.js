@@ -1,0 +1,55 @@
+const $=id=>document.getElementById(id);
+let state=null,tab='overview',busy=false,dirty=false;
+const titles={overview:'采集总览',pools:'采集池配置',quality:'数据质量',quota:'RPC 额度',exports:'日志与导出'};
+const fmt=v=>v==null?'—':typeof v==='number'?v.toLocaleString('en-US'):String(v);
+const pct=v=>v==null?'—':fmt(v)+'%';
+const date=v=>v==null?'—':new Date(v).toLocaleString();
+const short=v=>typeof v==='string'&&v.length>14?v.slice(0,7)+'…'+v.slice(-6):fmt(v);
+const sum=(rows,k)=>rows?.reduce((n,r)=>n+(r[k]??0),0)??null;
+function el(tag,txt,cls){const x=document.createElement(tag);if(txt!=null)x.textContent=txt;if(cls)x.className=cls;return x}
+function clear(x){x.replaceChildren();return x}
+function panel(parent,title){const a=el('article');a.append(el('h2',title));parent.append(a);return a}
+function metric(parent,label,value){const a=el('article');a.append(el('div',label,'label'),el('div',value,'metric'));parent.append(a)}
+function table(parent,headers,rows){
+ if(!rows.length){parent.append(el('div','暂无数据','empty'));return}
+ const wrap=el('div',null,'scroll'),t=el('table'),h=el('thead'),tr=el('tr');headers.forEach(s=>tr.append(el('th',s)));h.append(tr);t.append(h);
+ const b=el('tbody');for(const r of rows){const row=el('tr');r.forEach(v=>row.append(el('td',fmt(v))));b.append(row)}t.append(b);wrap.append(t);parent.append(wrap);
+}
+function bar(parent,value,max){const b=el('div',null,'bar'),p=el('progress');p.max=max||1;p.value=value||0;b.append(p);parent.append(b)}
+function overview(s){
+ const root=clear($('overview')),l=s.live,r=s.report,q=r?.quality?.pools??[],g=el('div',null,'grid');root.append(g);
+ metric(g,'已初始化池 / 配置池',fmt(l?.pools?.length??0)+' / '+fmt(s.config.pools.length));metric(g,'Bin 快照',fmt(sum(l?.snapshots,'n')));metric(g,'已解码 Swap（无已知缺口）',fmt(l?sum(l.decoded.filter(x=>x.status==='DECODED_UNVERIFIED'),'swaps'):null));metric(g,'估算 RPC 用量',fmt(sum(l?.usage,'cost')));
+ const p=panel(root,'研究周期');const end=l?.endsMs,start=l?.startedMs;const elapsed=start&&end?Math.max(0,Math.min(1,(s.at-start)/(end-start))):null;
+ p.append(el('div',elapsed==null?'尚未启动':(elapsed*100).toFixed(1)+'% · '+date(start)+' → '+date(end),'metric'));bar(p,elapsed,1);
+ p.append(el('p','时间进度不是数据完整度。报告每小时刷新，心跳每10秒刷新。'));
+ const a=panel(root,'采集池状态');table(a,['Pool','Bin 快照','原始交易','Bin 时间覆盖','最新快照'],s.config.pools.map(pool=>{const b=l?.snapshots.find(x=>x.pool===pool),t=l?.transactions.find(x=>x.pool===pool),v=q.find(x=>x.pool===pool);return [short(pool),b?.n,t?.n,pct(v?.snapshotTime.coveragePct),date(b?.lastMs)]}));
+ const lanes=panel(root,'采集服务');table(lanes,['采集任务','状态','最后成功','失败原因'],Object.entries(s.runtime?.lanes??{}).map(([k,v])=>[short(k.split(':')[0])+' / '+k.split(':')[1],v.state,date(v.lastSuccessAt),v.lastError]));
+}
+function quality(s){
+ const root=clear($('quality')),q=s.report?.quality;
+ if(!q?.pools?.length){panel(root,'等待验收报告').append(el('p','启动采集后生成真实覆盖指标。'));return}
+ for(const p of q.pools){
+  const a=panel(root,short(p.pool)+' · 时间与事件覆盖'),g=el('div',null,'grid');a.append(g);
+  metric(g,'Bin 覆盖',pct(p.snapshotTime.coveragePct));metric(g,'Meteora 覆盖',pct(p.indexedTime.coveragePct));metric(g,'最长缺口',fmt(p.snapshotTime.longestMissingMs/1000)+' s');metric(g,'MM Fee 字段覆盖',pct(p.transactions.richFeeCoveragePct));
+  const h=el('div',null,'heat');for(const w of p.market.windows){const c=el('div',null,'cell '+w.state);c.title=date(w.startMs)+' '+w.state+' '+pct(w.coveragePct);h.append(c)}a.append(el('h2','小时市场状态 · 24格/行'),h);
+  const legend=el('div',null,'legend');for(const k of ['UP','DOWN','RANGE','INSUFFICIENT']){const label=el('span');label.append(el('i',null,'cell '+k),document.createTextNode(k+' '+fmt(p.market.counts[k])));legend.append(label)}a.append(legend,el('p','仅为 Active Bin 价格代理的非重叠时间窗口，不代表独立样本或完整逐笔回放。'));
+  table(a,['UTC 日期','Swap','LP 增加','LP 撤出','跨 Bin','富手续费字段'],p.transactions.dailyEvents.map(d=>[d.day,d.swaps,d.adds,d.removes,d.crossBin,d.richFee]));
+ }
+}
+function quota(s){
+ const root=clear($('quota')),u=s.live?.usage??[],day=new Date(s.at).toISOString().slice(0,10),today=sum(u.filter(r=>r.day===day),'cost'),total=sum(u,'cost');
+ for(const [name,n,max] of [['今日（UTC）',today,s.config.quotaDaily],['累计预算',total,s.config.quotaTotal]]){const a=panel(root,name);a.append(el('div',fmt(n)+' / '+fmt(max),'metric'));bar(a,n,max)}
+ const p=panel(root,'按日期 / RPC 方法');table(p,['UTC 日期','方法','请求次数','估算费用'],u.map(r=>[r.day,r.method,r.n,r.cost]));p.append(el('p','本地预扣费用估算，非供应商账单。'));
+}
+function pools(s){if(!dirty&&document.activeElement!==$('addresses'))$('addresses').value=s.config.pools.join('\n');$('addresses').disabled=$('save').disabled=s.locked||s.hasDb||s.ownedRunning;$('pool-lock').textContent=$('save').disabled?'研究数据库或运行锁已存在，池子配置不可修改。':'配置保存后可启动。RPC URL 在本地 .env 配置。';const a=panel(clear($('settings')),'当前采集配置');table(a,['配置','值'],Object.entries(s.config).filter(([k])=>k!=='pools'))}
+function exportsView(s){$('report-time').textContent=s.report?'报告时间：'+date(s.report.createdAt):'尚无报告';$('download').classList.toggle('disabled',!s.report);$('download').setAttribute('aria-disabled',String(!s.report));const a=panel(clear($('logs')),'最近100条运行日志');table(a,['时间','池','任务','状态','详情'],(s.live?.logs??[]).map(r=>[date(r.at),short(r.pool),r.lane,r.status,r.detail]))}
+const pages={overview,pools,quality,quota,exports:exportsView};
+function render(s){$('status').textContent=s.heartbeatStale?'心跳过期':s.runtime?.state??(s.ownedRunning?'启动中':'未启动');$('start').disabled=busy||!s.configured||s.locked||s.ownedRunning;$('stop').disabled=busy||!s.ownedRunning;$('updated').textContent='本地状态更新时间 '+date(s.at)+(s.dbError?' · '+s.dbError:'');pages[tab](s)}
+async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('STATE_FAILED');state=await r.json();render(state)}catch{$('notice').textContent='无法连接本地采集管理服务'}}
+async function action(path,body){if(busy||!state)return;busy=true;render(state);try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Collector-Token':state.token},body:JSON.stringify(body)}),v=await r.json();if(!r.ok)throw Error(v.error);$('notice').textContent=v.status??'配置已保存';if(path==='/api/pools')dirty=false}catch(e){$('notice').textContent=e.message}finally{busy=false;await refresh()}}
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{tab=b.dataset.tab;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('selected',x===b));for(const k of Object.keys(titles))$(k).hidden=k!==tab;$('heading').textContent=titles[tab];if(state)render(state)}));
+$('addresses').addEventListener('input',()=>{dirty=true});
+$('save').onclick=()=>action('/api/pools',{pools:$('addresses').value.split(/\s+/).filter(Boolean)});
+$('start').onclick=()=>{if(confirm('开始真实只读采集，将消耗已配置的 RPC 额度。确认启动？'))action('/api/start',{confirm:true})};
+$('stop').onclick=()=>{if(confirm('停止本管理台启动的采集服务？'))action('/api/stop',{confirm:true})};
+await refresh();setInterval(refresh,10000);

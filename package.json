@@ -1,6 +1,6 @@
 {
   "name": "meteora-data-collector",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,8 @@
     "start": "node --env-file-if-exists=.env src/main.mjs",
     "test": "node --test",
     "report": "node src/report.mjs",
-    "supervise": "node src/supervisor.mjs"
+    "supervise": "node src/supervisor.mjs",
+    "dashboard": "node src/dashboard.mjs"
   },
   "dependencies": {
     "@coral-xyz/anchor": "0.31.0",

@@ -1,0 +1,32 @@
+import {readFileSync,existsSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {join,dirname} from 'node:path';
+import {config,assert} from './core.mjs';
+import {readStatus,atomicJson} from './runtime.mjs';
+export function loadConfig(path){return JSON.parse(readFileSync(existsSync(path)?path:'config.example.json','utf8'))}
+export function publicConfig(c){const {pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,db}=c;return {pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,db}}
+export function locked(c){return existsSync(c.db+'.collector.lock')||existsSync(c.db+'.supervisor.lock')}
+export function savePools(path,pools){
+ const c=loadConfig(path);
+ assert(!locked(c)&&!existsSync(c.db),'CONFIG_FROZEN');
+ const next=config({...c,pools});atomicJson(path,next);return publicConfig(next);
+}
+export function view(c,now=Date.now()){
+ const runtime=readStatus(c.db+'.status.json'),supervisor=readStatus(c.db+'.supervisor.json');
+ const report=readStatus(join(dirname(c.db),'reports','latest.json'));
+ // Heartbeat status is not proof the process is alive; stale heartbeats are explicit.
+ const heartbeatAgeMs=Number.isSafeInteger(runtime?.at)?Math.max(0,now-runtime.at):null;
+ const reportMatches=report&&report.provider===c.provider&&Array.isArray(report.pools)&&report.pools.every(p=>c.pools.includes(p.pool));
+ let live=null,dbError=null;
+ if(existsSync(c.db)){
+  let db;
+  try{
+   db=new DatabaseSync(c.db,{readOnly:true});db.exec('PRAGMA busy_timeout=1000; BEGIN');
+   const q=(sql,...args)=>db.prepare(sql).all(...args);
+   const meta=Object.fromEntries(q("SELECT k,v FROM meta WHERE k IN ('startedMs','endsMs')").map(r=>[r.k,Number(r.v)]));
+   live={...meta,pools:q('SELECT * FROM pool_state'),snapshots:q('SELECT pool,count(*) AS n,sum(decoded*70) AS bins,max(observed_ms) AS lastMs FROM snapshots GROUP BY pool'),transactions:q('SELECT pool,count(*) AS n FROM transactions GROUP BY pool'),decoded:q('SELECT pool,status,count(*) AS n,sum(swap_count) AS swaps,sum(liquidity_count) AS liquidity FROM decoded_transactions GROUP BY pool,status'),usage:q('SELECT day,method,n,cost FROM rpc_usage ORDER BY day,method'),logs:q('SELECT at,pool,lane,status,detail FROM logs ORDER BY id DESC LIMIT 100')};
+   db.exec('COMMIT');
+  }catch{dbError='DB_READ_FAILED'}finally{db?.close()}
+ }
+ return {at:now,config:publicConfig(c),configured:!!c.pools?.length,locked:locked(c),hasDb:existsSync(c.db),runtime,supervisor,heartbeatAgeMs,heartbeatStale:heartbeatAgeMs!==null&&heartbeatAgeMs>30000&&runtime?.state!=='STOPPED',report:reportMatches?report:null,live,dbError};
+}
