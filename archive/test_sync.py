@@ -6,7 +6,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 from export import SCHEMAS,file_sha
-from sync import sync_revision,manifest,run
+from sync import sync_revision,manifest,run,study_lock
 from reader import batches
 POOL="A"*32;DAY="2026-01-01";FP="a"*64
 def fixture(root):
@@ -31,15 +31,21 @@ class SyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"DUPLICATE_POOL_DAY"):list(batches(dest,spec+spec,"swaps"))
         (rev/"swaps.parquet").write_bytes(b"corrupt")
         with self.assertRaisesRegex(ValueError,"FILE_HASH"):list(batches(dest,spec,"swaps"))
- def test_anchor_and_conflict_fail_closed(self):
+ def test_unpublished_corrupt_copy_recovers_but_published_data_is_immutable(self):
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);src=fixture(root);dest=root/"drive";dest.mkdir()
         with self.assertRaisesRegex(ValueError,"ANCHOR_MISMATCH"):sync_revision(src,dest,POOL,DAY,11)
         self.assertEqual(sync_revision(src,dest,POOL,DAY,10),"COPIED_LOCAL")
         (dest/POOL/DAY/src.name/"manifest.json").unlink()
         (dest/POOL/DAY/src.name/"indexed.parquet").write_bytes(b"bad")
-        with self.assertRaisesRegex(ValueError,"DESTINATION_CONFLICT"):sync_revision(src,dest,POOL,DAY,10)
-        self.assertFalse((dest/POOL/DAY/src.name/"manifest.json").exists())
+        rev=dest/POOL/DAY/src.name
+        self.assertEqual(sync_revision(src,dest,POOL,DAY,10),"COPIED_LOCAL")
+        self.assertTrue((rev/"manifest.json").exists())
+        self.assertEqual(file_sha(rev/"indexed.parquet"),file_sha(src/"indexed.parquet"))
+        self.assertEqual(len(list((rev/".quarantine").glob("indexed.parquet.*.bad"))),1)
+        (rev/"manifest.json").unlink()
+        with self.assertRaisesRegex(ValueError,"FILE_REQUIRED"):sync_revision(src,dest,POOL,DAY,10,published=True)
+        self.assertFalse((rev/"manifest.json").exists())
 
  def test_configured_study_sync_requires_opt_in_marker(self):
     with tempfile.TemporaryDirectory() as d:
@@ -68,9 +74,21 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(m["revisions"][0]["rowsByTable"],{k:0 for k in SCHEMAS})
         self.assertFalse(m["cloudUploadVerified"])
         before=catalog.read_bytes()
+        with study_lock(dbpath):
+            with self.assertRaisesRegex(ValueError,"DRIVE_SYNC_BUSY"):run(c)
         self.assertEqual(run(c)["revisions"]["UNCHANGED"],1)
         self.assertEqual(catalog.read_bytes(),before)
         self.assertFalse(any(dest.rglob(".env")))
         (study/POOL/DAY/src.name/"indexed.parquet").write_bytes(b"bad")
         with self.assertRaisesRegex(ValueError,"FILE_HASH"):run(c)
         self.assertEqual(catalog.read_bytes(),before)
+
+ def test_interrupted_temp_file_is_reused_or_rewritten(self):
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);src=fixture(root);dest=root/"drive";dest.mkdir()
+        rev=dest/POOL/DAY/src.name;rev.mkdir(parents=True)
+        (rev/".swaps.parquet.copying").write_bytes((src/"swaps.parquet").read_bytes())
+        (rev/".indexed.parquet.copying").write_bytes(b"incomplete")
+        self.assertEqual(sync_revision(src,dest,POOL,DAY,10),"COPIED_LOCAL")
+        manifest(rev,POOL,DAY,10)
+        self.assertFalse(any(rev.glob("*.copying")))

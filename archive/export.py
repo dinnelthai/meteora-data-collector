@@ -76,6 +76,34 @@ def state(db,pool,lo,hi):
       "indexed":q("SELECT count(*) n,max(observed_ms) maxMs FROM indexed WHERE pool=? AND observed_ms>=? AND observed_ms<?",bounds),
       "transactions":q("SELECT count(*) n,max(t.slot) maxSlot,count(d.signature) decoded FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=?",(pool,lo//1000,hi//1000,p["anchor"],p["watermark"])),
       "nullBlockTime":db.execute("SELECT count(*) FROM transactions WHERE pool=? AND block_time IS NULL AND slot>? AND slot<=?",(pool,p["anchor"],p["watermark"])).fetchone()[0]}
+FINGERPRINT_VERSION=2
+def source_fingerprint(db,pool,day,lo,hi,s):
+    """Hash selected source contents and export schema inside the same read transaction."""
+    h=hashlib.sha256()
+    def feed(v):
+        b=canonical(v).encode("utf-8");h.update(len(b).to_bytes(8,"big"));h.update(b)
+    def blob(b,expected=None):
+        if b is None:
+            require(expected is None,"SOURCE_HASH");return None
+        digest=sha(b)
+        if expected is not None:require(digest==expected,"SOURCE_HASH")
+        return digest
+    feed({"fingerprintVersion":FINGERPRINT_VERSION,"schemaVersion":1,"idlBlob":IDL,
+          "schemas":{k:sha(v.serialize().to_pybytes()) for k,v in SCHEMAS.items()},
+          "pool":pool,"day":day,"sourceState":{k:v for k,v in s.items() if k!="watermark"}})
+    feed("snapshots")
+    for r in db.execute("SELECT slot,observed_ms,expected,decoded,raw,decoded_json,sha FROM snapshots WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms,slot",(pool,lo,hi)):
+        feed([r["slot"],r["observed_ms"],r["expected"],r["decoded"],blob(r["raw"],r["sha"]),blob(r["decoded_json"])])
+    feed("transactions")
+    sql="""SELECT t.signature,t.slot,t.block_time,t.raw,t.sha,d.status,d.tx_index,d.swap_count,d.liquidity_count,d.gaps,d.raw_sha,d.report
+      FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature
+      WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=? ORDER BY t.slot,t.signature"""
+    for r in db.execute(sql,(pool,lo//1000,hi//1000,s["anchor"],s["watermark"])):
+        feed([r["signature"],r["slot"],r["block_time"],blob(r["raw"],r["sha"]),r["status"],r["tx_index"],r["swap_count"],r["liquidity_count"],r["gaps"],r["raw_sha"],blob(r["report"])])
+    feed("indexed")
+    for r in db.execute("SELECT observed_ms,raw,sha FROM indexed WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms",(pool,lo,hi)):
+        feed([r["observed_ms"],blob(r["raw"],r["sha"])])
+    return h.hexdigest()
 def export_day(db,root,pool,day,min_free=0):
     lo=day_ms(day);hi=lo+DAY
     require(hi<=int(dt.datetime.now(dt.timezone.utc).timestamp()*1000),"UTC_DAY_NOT_CLOSED")
@@ -86,13 +114,15 @@ def export_day(db,root,pool,day,min_free=0):
     try:
         s=state(db,pool,lo,hi)
         # Watermark progress alone must not generate another copy of unchanged daily data.
-        fingerprint=sha(canonical({k:v for k,v in s.items() if k!="watermark"}).encode())
+        fingerprint=source_fingerprint(db,pool,day,lo,hi,s)
         for existing in target.glob("revision-*"):
             manifest=existing/"manifest.json"
             if not manifest.is_file():continue
             m=json.loads(manifest.read_text())
             if m.get("fingerprint")==fingerprint:
-                require(all((existing/x["path"]).is_file() and file_sha(existing/x["path"])==x["sha256"] for x in m["files"]),"EXISTING_ARCHIVE_HASH")
+                require(existing.name=="revision-"+fingerprint and m.get("fingerprintVersion")==FINGERPRINT_VERSION and m.get("pool")==pool and m.get("day")==day,"EXISTING_ARCHIVE_SCOPE")
+                require(len(m["files"])==len(SCHEMAS) and {x["kind"] for x in m["files"]}==set(SCHEMAS),"EXISTING_ARCHIVE_SCHEMA")
+                require(all(x["path"]==x["kind"]+".parquet" and (existing/x["path"]).is_file() and file_sha(existing/x["path"])==x["sha256"] for x in m["files"]),"EXISTING_ARCHIVE_HASH")
                 return {"status":"UNCHANGED","pool":pool,"day":day,"revision":existing.name}
         require(shutil.disk_usage(target).free>=min_free,"DISK_LOW")
         stage=Path(tempfile.mkdtemp(prefix=".stage-",dir=target));w=Writer(stage);quality=Counter()
@@ -145,7 +175,7 @@ def export_day(db,root,pool,day,min_free=0):
             path=stage/(k+".parquet");pf=pq.ParquetFile(path)
             require(pf.metadata.num_rows==w.counts[k] and pf.schema_arrow.equals(SCHEMAS[k]),"PARQUET_VERIFY")
             files.append(dict(path=path.name,kind=k,rows=w.counts[k],bytes=path.stat().st_size,sha256=file_sha(path)))
-        m=dict(schemaVersion=1,kind="FORWARD_DAILY_OBSERVATIONS",pool=pool,day=day,createdAt=dt.datetime.now(dt.timezone.utc).isoformat(),fingerprint=fingerprint,sourceState=s,quality=dict(quality),files=files,snapshotClock="LOCAL_RECEIPT_UTC",transactionClock="CHAIN_BLOCK_TIME_UTC",historyComplete=False,exactReplayReady=False,statisticalSufficiency="NOT_ASSESSED",rawEvidenceRetainedInSQLite=True)
+        m=dict(schemaVersion=1,kind="FORWARD_DAILY_OBSERVATIONS",pool=pool,day=day,createdAt=dt.datetime.now(dt.timezone.utc).isoformat(),fingerprint=fingerprint,fingerprintVersion=FINGERPRINT_VERSION,sourceState=s,quality=dict(quality),files=files,snapshotClock="LOCAL_RECEIPT_UTC",transactionClock="CHAIN_BLOCK_TIME_UTC",historyComplete=False,exactReplayReady=False,statisticalSufficiency="NOT_ASSESSED",rawEvidenceRetainedInSQLite=True)
         (stage/"manifest.json").write_text(json.dumps(m,indent=2)+"\n")
         name="revision-"+fingerprint
         require(not (target/name).exists(),"REVISION_CONFLICT")

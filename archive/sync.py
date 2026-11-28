@@ -8,6 +8,9 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import fcntl
+from contextlib import contextmanager
+from uuid import uuid4
 from pathlib import Path
 import pyarrow.parquet as pq
 from export import SCHEMAS, file_sha, require, canonical
@@ -43,30 +46,51 @@ def child_dir(parent,name):
     p=parent/name
     p.mkdir(exist_ok=True)
     return folder(p)
-def copy_verified(src,dst,digest):
+@contextmanager
+def study_lock(dbpath):
+    """Serialize local manual/automatic sync; OS releases flock on crash."""
+    path=dbpath.with_name(dbpath.name+".drive-sync.lock")
+    with path.open("a+b") as lock:
+        try:fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise ValueError("DRIVE_SYNC_BUSY")
+        try:yield
+        finally:fcntl.flock(lock.fileno(),fcntl.LOCK_UN)
+
+def copy_verified(src,dst,digest,recover=False):
+    """Only repair uncommitted revision files. Publish a verified temp by rename."""
     if dst.exists() or dst.is_symlink():
-        require(file_sha(safe_file(dst))==digest,"DESTINATION_CONFLICT")
-        return False
-    fd,tmp=tempfile.mkstemp(prefix=".copy-",dir=dst.parent)
-    os.close(fd);tmp=Path(tmp)
+        if file_sha(safe_file(dst))==digest:return False
+        require(recover,"DESTINATION_CONFLICT")
+        # Preserve the bad copy outside the canonical table names.
+        q=child_dir(dst.parent,".quarantine")
+        os.rename(dst,q/(dst.name+"."+uuid4().hex+".bad"))
+    tmp=dst.parent/("."+dst.name+".copying")
+    if tmp.exists() or tmp.is_symlink():
+        safe_file(tmp)
+        if file_sha(tmp)!=digest:tmp.unlink()
     try:
-        shutil.copyfile(src,tmp)
+        if not tmp.exists():
+            with src.open("rb") as inp,tmp.open("xb") as out:
+                shutil.copyfileobj(inp,out)
+                out.flush();os.fsync(out.fileno())
         require(file_sha(tmp)==digest,"COPY_HASH")
-        # Exclusive publish: do not replace an existing destination.
-        with tmp.open("rb") as inp,dst.open("xb") as out:
-            shutil.copyfileobj(inp,out)
-            out.flush();os.fsync(out.fileno())
+        # Single writer per study; never overwrite a published file.
+        require(not dst.exists() and not dst.is_symlink(),"DESTINATION_CONFLICT")
+        os.rename(tmp,dst)
         require(file_sha(dst)==digest,"DESTINATION_HASH")
         return True
-    finally:tmp.unlink(missing_ok=True)
-def sync_revision(src,dest,pool,day,anchor):
+    finally:
+        # A killed process can leave a temp; next run verifies or rewrites it.
+        if tmp.exists() and not tmp.is_symlink():tmp.unlink()
+
+def sync_revision(src,dest,pool,day,anchor,published=False):
     m=manifest(src,pool,day,anchor)
     rev=child_dir(child_dir(child_dir(dest,pool),day),src.name)
-    if (rev/"manifest.json").exists():
+    if (rev/"manifest.json").exists() or published:
         manifest(rev,pool,day,anchor)
         require(file_sha(rev/"manifest.json")==file_sha(src/"manifest.json"),"MANIFEST_CONFLICT")
         return "UNCHANGED"
-    for x in m["files"]:copy_verified(src/x["path"],rev/x["path"],x["sha256"])
+    for x in m["files"]:copy_verified(src/x["path"],rev/x["path"],x["sha256"],recover=True)
     # Publish manifest only after all six tables are present and verified.
     copy_verified(src/"manifest.json",rev/"manifest.json",file_sha(src/"manifest.json"))
     manifest(rev,pool,day,anchor)
@@ -122,12 +146,20 @@ def run(c):
     dbpath=Path(c["db"]).resolve()
     src=dbpath.parent/"archive"
     require(not dest.resolve().is_relative_to(dbpath.parent.resolve()) and not dbpath.parent.resolve().is_relative_to(dest.resolve()),"DRIVE_SOURCE_OVERLAP")
+    with study_lock(dbpath):return sync_study(c,dbpath,src,dest)
+def sync_study(c,dbpath,src,dest):
     db=sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True)
     try:ms,pools,name=study(db)
     finally:db.close()
     require(set(pools)==set(c["pools"]),"POOL_SCOPE_MISMATCH")
     study_dir=child_dir(child_dir(dest,'datasets'),name)
     entries=[]
+    published=set()
+    catalog_path=study_dir/"catalog.json"
+    if catalog_path.exists() or catalog_path.is_symlink():
+        old=json.loads(safe_file(catalog_path).read_text())
+        require(old.get("study")==name and old.get("kind")=="FORWARD_DATASET_CATALOG","CATALOG_SCOPE")
+        published={(x["pool"],x["day"],x["revision"]) for x in old["revisions"]}
     first=dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).date()
     counts={"COPIED_LOCAL":0,"UNCHANGED":0}
     if src.exists():
@@ -143,7 +175,7 @@ def run(c):
                 folder(day)
                 for rev in sorted(day.glob("revision-*")):
                     if not (rev/"manifest.json").exists():continue
-                    result=sync_revision(rev,study_dir,pool,day.name,anchor)
+                    result=sync_revision(rev,study_dir,pool,day.name,anchor,(pool,day.name,rev.name) in published)
                     counts[result]+=1
                     entries.append(catalog_entry(study_dir/pool/day/rev.name,pool,day.name,anchor))
     catalog=publish_catalog(study_dir,name,ms,pools,entries)
