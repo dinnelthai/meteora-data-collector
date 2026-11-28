@@ -90,14 +90,24 @@ function eventTotals(rows){
 export function buildQuality(db,c,meta,now=Date.now()){
  const start=Number(meta.startedMs),end=Math.min(now,Number(meta.endsMs)||now);
  if(!Number.isSafeInteger(start)||start<=0||end<start||end-start>32*DAY||!Number.isSafeInteger(c.snapshotSeconds)||!Number.isSafeInteger(c.indexSeconds))return {status:'NOT_INITIALIZED',statisticalSufficiency:'NOT_ASSESSED'};
- const pools=(c.pools??db.prepare('SELECT pool FROM pool_state').all().map(p=>p.pool));
+ const dynamic=meta.dynamicPools==='1';
+ const pools=(dynamic?db.prepare('SELECT pool FROM pool_state ORDER BY pool').all().map(p=>p.pool):c.pools??db.prepare('SELECT pool FROM pool_state').all().map(p=>p.pool));
  return {status:'OBSERVED_UNVERIFIED',startMs:start,endMs:end,statisticalSufficiency:'NOT_ASSESSED',historyComplete:false,exactReplayReady:false,pools:pools.map(pool=>{
   const args=[pool,start,end];
   const times=table=>db.prepare('SELECT observed_ms FROM '+table+' WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms').all(...args).map(x=>x.observed_ms);
   const snapshots=times('snapshots'),indexed=times('indexed');
   const metrics=db.prepare('SELECT * FROM snapshot_metrics WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms,slot').all(...args);
   const ms=metrics.map(r=>r.observed_ms);
-  const market=marketWindows(metrics,start,end,c.snapshotSeconds*1000);
+  const intervals=dynamic?db.prepare('SELECT entered_ms,exit_ms,anchor,exit_watermark FROM pool_intervals WHERE pool=? ORDER BY entered_ms').all(pool).map(r=>({...r,start:Math.max(start,r.entered_ms),end:Math.min(end,r.exit_ms??end)})).filter(r=>r.end>=r.start):[{start,end}];
+  const covered=(values,step)=>{
+   const parts=intervals.map(r=>timeCoverage(values,r.start,r.end,step));
+   if(!dynamic)return parts[0];
+   const expected=parts.reduce((n,x)=>n+x.expectedBuckets,0),seen=parts.reduce((n,x)=>n+x.observedBuckets,0);
+   const longest=parts.reduce((a,b)=>a===null||b.longestMissingMs>a.longestMissingMs?b:a,null);
+   return {expectedBuckets:expected,observedBuckets:seen,coveragePct:pct(seen,expected),longestMissingBuckets:longest?.longestMissingBuckets??0,longestMissingMs:longest?.longestMissingMs??0,longestGapStartMs:longest?.longestGapStartMs??null,stepMs:step,scope:'ACTIVE_INTERVALS_ONLY'};
+  };
+  const markets=intervals.map(r=>marketWindows(metrics.filter(m=>m.observed_ms>=r.start&&m.observed_ms<r.end),r.start,r.end,c.snapshotSeconds*1000));
+  const market=dynamic?{counts:Object.fromEntries(['UP','DOWN','RANGE','INSUFFICIENT'].map(k=>[k,markets.reduce((n,x)=>n+x.counts[k],0)])),windows:markets.flatMap(x=>x.windows),nonOverlappingWindows:markets.reduce((n,x)=>n+x.nonOverlappingWindows,0),independenceVerified:false,priceProxy:'ACTIVE_BIN_LOG_PRICE_Y_PER_X',thresholdPct:1,minimumCoveragePct:80,scope:'ACTIVE_INTERVALS_ONLY'}:markets[0];
   const p=db.prepare('SELECT anchor,watermark FROM pool_state WHERE pool=?').get(pool);
   const tx=p?db.prepare('SELECT t.slot,t.block_time,d.status FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.pool=? AND t.slot>? AND t.slot<=?').all(pool,p.anchor,p.watermark):[];
   const events=p?db.prepare('SELECT m.summary,m.block_time FROM tx_metrics m WHERE m.pool=? AND m.slot>? AND m.slot<=?').all(pool,p.anchor,p.watermark):[];
@@ -105,6 +115,6 @@ export function buildQuality(db,c,meta,now=Date.now()){
   for(const r of events)if(Number.isSafeInteger(r.block_time)){const d=new Date(r.block_time*1000).toISOString().slice(0,10);if(!byDay.has(d))byDay.set(d,[]);byDay.get(d).push(r)}
   const dailyEvents=[...byDay].sort(([a],[b])=>a.localeCompare(b)).map(([day,rows])=>({day,...eventTotals(rows)}));
   const status={};for(const r of tx){const k=r.status??'PENDING';status[k]=(status[k]??0)+1}
-  return {pool,initialized:!!p,snapshotTime:timeCoverage(snapshots,start,end,c.snapshotSeconds*1000),indexedTime:timeCoverage(indexed,start,end,c.indexSeconds*1000),marketMetricTime:timeCoverage(ms,start,end,c.snapshotSeconds*1000),snapshotMetrics:{snapshots:snapshots.length,metrics:metrics.length,missingMetrics:Math.max(0,snapshots.length-metrics.length),feeParameterCoveragePct:pct(metrics.filter(x=>x.fee_present).length,snapshots.length),activeBinCoveragePct:pct(metrics.filter(x=>x.active_present).length,snapshots.length),occupiedBinsMin:metrics.reduce((m,r)=>m===null?r.occupied_bins:Math.min(m,r.occupied_bins),null),occupiedBinsMax:metrics.reduce((m,r)=>m===null?r.occupied_bins:Math.max(m,r.occupied_bins),null)},market,transactions:{anchor:p?.anchor??null,watermark:p?.watermark??null,committed:tx.length,status,decodedPct:pct(tx.filter(x=>x.status!=null).length,tx.length),noBlockTime:tx.filter(x=>x.block_time==null).length,metricRows:events.length,missingMetrics:Math.max(0,tx.length-events.length),...eventTotals(events),dailyEvents}};
+  return {pool,initialized:!!p,...(dynamic?{intervals}:{}),snapshotTime:covered(snapshots,c.snapshotSeconds*1000),indexedTime:covered(indexed,c.indexSeconds*1000),marketMetricTime:covered(ms,c.snapshotSeconds*1000),snapshotMetrics:{snapshots:snapshots.length,metrics:metrics.length,missingMetrics:Math.max(0,snapshots.length-metrics.length),feeParameterCoveragePct:pct(metrics.filter(x=>x.fee_present).length,snapshots.length),activeBinCoveragePct:pct(metrics.filter(x=>x.active_present).length,snapshots.length),occupiedBinsMin:metrics.reduce((m,r)=>m===null?r.occupied_bins:Math.min(m,r.occupied_bins),null),occupiedBinsMax:metrics.reduce((m,r)=>m===null?r.occupied_bins:Math.max(m,r.occupied_bins),null)},market,transactions:{anchor:p?.anchor??null,watermark:p?.watermark??null,committed:tx.length,status,decodedPct:pct(tx.filter(x=>x.status!=null).length,tx.length),noBlockTime:tx.filter(x=>x.block_time==null).length,metricRows:events.length,missingMetrics:Math.max(0,tx.length-events.length),...eventTotals(events),dailyEvents}};
  })};
 }

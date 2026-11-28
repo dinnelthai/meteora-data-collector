@@ -83,6 +83,17 @@ def state(db,pool,lo,hi):
       "transactions":q("SELECT count(*) n,max(t.slot) maxSlot,count(d.signature) decoded FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.pool=? AND t.block_time>=? AND t.block_time<? AND t.slot>? AND t.slot<=?",(pool,lo//1000,(hi+999)//1000,p["anchor"],p["watermark"])),
       "nullBlockTime":db.execute("SELECT count(*) FROM transactions WHERE pool=? AND block_time IS NULL AND slot>? AND slot<=?",(pool,p["anchor"],p["watermark"])).fetchone()[0]}
 FINGERPRINT_VERSION=3
+
+def dynamic_partitions(db,start,end):
+    result=set()
+    for r in db.execute('SELECT pool,entered_ms,exit_ms FROM pool_intervals'):
+        lo=max(start,r[1]);hi=min(end,r[2] if r[2] is not None else end)
+        if hi<=lo:continue
+        for day in range(lo//DAY,(hi-1)//DAY+1):
+            result.add((r[0],dt.datetime.fromtimestamp(day*DAY/1000,dt.timezone.utc).date().isoformat()))
+    for r in db.execute("SELECT DISTINCT t.pool,date(t.block_time,'unixepoch') FROM transactions t JOIN pool_state p ON p.pool=t.pool WHERE t.slot>p.anchor AND t.slot<=p.watermark AND t.block_time>=? AND t.block_time<?",(start//DAY*86400,(end+999)//1000)):
+        if r[1]:result.add((r[0],r[1]))
+    return result
 def source_fingerprint(db,pool,day,lo,hi,s):
     """Hash selected source contents and export schema inside the same read transaction."""
     h=hashlib.sha256()
@@ -247,10 +258,14 @@ def main():
                        "endsMs":end_ms,"root":str(root.resolve()),"fingerprintVersion":FINGERPRINT_VERSION,
                        "schemas":{k:sha(v.serialize().to_pybytes()) for k,v in SCHEMAS.items()}}
                 cache=load_cache(cache_path,scope)
+        dynamic=db.execute("SELECT v FROM meta WHERE k='dynamicPools'").fetchone()
+        require(bool(dynamic)==bool(c.get('dynamicPools',False)),'DYNAMIC_SCOPE')
+        partitions=dynamic_partitions(db,int(start[0]),min(end_ms,int(now.timestamp()*1000))) if dynamic else None
         results=[]
         for d in days:
             require(eligible(d),"DAY_OUTSIDE_STUDY")
-            for pool in c["pools"]:
+            pools=sorted(p for p,day in partitions if day==d.isoformat()) if dynamic else c["pools"]
+            for pool in pools:
                 if db.execute("SELECT 1 FROM pool_state WHERE pool=?",(pool,)).fetchone():
                     results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3),end_ms if a.final else None,cache))
         if cache is not None:save_cache(cache_path,scope,cache)

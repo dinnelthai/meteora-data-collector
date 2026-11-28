@@ -1,10 +1,11 @@
 import {assert,pause,reason} from './core.mjs';
 import {decodePending} from './decode-lane.mjs';
 import {archiveJob} from './archive-lane.mjs';
+import {studyPools,expectedPartitions,allIntervals} from './pool-rotation.mjs';
 export function finalGaps(db,c){
  const q=(sql,...args)=>db.prepare(sql).all(...args);
  const states=q('SELECT * FROM pool_state');
- const pools=c.pools.map(pool=>{
+ const pools=studyPools(db,c).map(pool=>{
   const p=states.find(x=>x.pool===pool);
   const pending=p?q("SELECT count(*) n FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.pool=? AND t.slot>? AND t.slot<=? AND d.signature IS NULL",pool,p.anchor,p.watermark)[0].n:0;
   const uncommitted=p?q('SELECT count(*) n FROM transactions WHERE pool=? AND slot>?',pool,p.watermark)[0].n:0;
@@ -14,7 +15,7 @@ export function finalGaps(db,c){
    batch:q("SELECT lower_slot,upper_slot,total,status FROM batch_windows WHERE pool=? AND status='PENDING'",pool),
    terminalSlotVerified:false};
  });
- return {pools,tailVerified:false,historyComplete:false,exactReplayReady:false};
+ return {pools,...(c.dynamicPools?{intervals:allIntervals(db)}:{}),tailVerified:false,historyComplete:false,exactReplayReady:false};
 }
 export async function finalizeStudy(db,c,configPath,options={}){
  const start=Number(db.prepare("SELECT v FROM meta WHERE k='startedMs'").get()?.v);
@@ -30,7 +31,7 @@ export async function finalizeStudy(db,c,configPath,options={}){
  let output;
  try{
   save('DRAINING');
-  for(const pool of c.pools){
+  for(const pool of studyPools(db,c)){
    while(true){
     check();options.status?.('DRAINING');
     const n=decodePending(db,pool,100);
@@ -38,7 +39,7 @@ export async function finalizeStudy(db,c,configPath,options={}){
     await pause(0);
    }
   }
-  const gaps=finalGaps(db,c),initialized=gaps.pools.every(p=>p.anchor!==null);
+  const gaps=finalGaps(db,c),initialized=gaps.pools.length>0&&gaps.pools.every(p=>p.anchor!==null)&&c.pools.every(p=>gaps.pools.some(x=>x.pool===p));
   check();
   if(!c.archiveEnabled)return save('INCOMPLETE',{reason:'ARCHIVE_DISABLED',gaps,archive:null,drive:null});
   let phase='ARCHIVING';save(phase,{gaps});
@@ -46,11 +47,7 @@ export async function finalizeStudy(db,c,configPath,options={}){
   check();
   if(!output.ok)return save('RETRY_REQUIRED',{reason:output.sync?.reason??output.archive?.reason??'FINAL_ARCHIVE_FAILED',gaps,archive:output.archive,drive:output.sync});
   const results=output.archive?.payload?.results??[];
-  const expectedKeys=new Set();
-  for(let day=Math.floor(start/86400000);day<=Math.floor((end-1)/86400000);day++){
-   const d=new Date(day*86400000).toISOString().slice(0,10);
-   for(const pool of c.pools)expectedKeys.add(pool+':'+d);
-  }
+  const expectedKeys=expectedPartitions(db,c,start,end);
   const expected=expectedKeys.size;
   const keys=new Set(results.map(r=>r.pool+':'+r.day));
   const valid=results.every(r=>expectedKeys.has(r.pool+':'+r.day)&&/^revision-[a-f0-9]{64}$/.test(r.revision)&&['EXPORTED','UNCHANGED'].includes(r.status));

@@ -1,0 +1,101 @@
+// Dynamic pool membership, sharing the original collector's DB, RPC limiter and budget.
+import {assert,atomic,log,pause,reason} from './core.mjs';
+import {discoverPools,discoveryConfig} from './pool-discovery.mjs';
+import {decodePending} from './decode-lane.mjs';
+export const openIntervals=db=>db.prepare('SELECT * FROM pool_intervals WHERE exit_ms IS NULL ORDER BY id').all();
+export const allIntervals=db=>db.prepare('SELECT id,pool,entered_ms,anchor,exit_ms,exit_watermark,enter_reason,exit_reason FROM pool_intervals ORDER BY id').all();
+export function activeState(db){return openIntervals(db).map(r=>({pool:r.pool,enteredMs:r.entered_ms,coldStreak:r.cold_streak,lastObservedMs:r.last_observed_ms}))}
+export function hasPending(db,pool){
+ return !!(db.prepare("SELECT 1 FROM standard_windows WHERE pool=? AND status!='COMPLETE' LIMIT 1").get(pool)
+ ||db.prepare("SELECT 1 FROM batch_windows WHERE pool=? AND status='PENDING' LIMIT 1").get(pool)
+ ||db.prepare('SELECT 1 FROM transactions t JOIN pool_state p ON p.pool=t.pool WHERE t.pool=? AND t.slot>p.watermark LIMIT 1').get(pool));
+}
+export function addPool(db,pool,anchor,at,why,maxActive){
+ assert(Number.isSafeInteger(anchor)&&anchor>=0&&Number.isSafeInteger(at),'POOL_INTERVAL_ANCHOR');
+ assert(openIntervals(db).length<maxActive,'POOL_CAPACITY');
+ assert(!openIntervals(db).some(r=>r.pool===pool),'POOL_ALREADY_ACTIVE');
+ const state=db.prepare('SELECT * FROM pool_state WHERE pool=?').get(pool);
+ if(state){
+  const last=db.prepare('SELECT max(slot) AS slot FROM snapshots WHERE pool=?').get(pool).slot;
+  assert(!hasPending(db,pool)&&anchor>state.watermark&&(last===null||anchor>=last),'POOL_REENTRY_BOUNDARY');
+  // Keep the first-ever anchor for historical decode/archive. A fresh window starts at
+  // the new anchor, never requests transactions during the inactive interval.
+  db.prepare('UPDATE pool_state SET watermark=? WHERE pool=?').run(anchor,pool);
+ }else db.prepare('INSERT INTO pool_state VALUES(?,?,?)').run(pool,anchor,anchor);
+ db.prepare('INSERT INTO pool_intervals(pool,entered_ms,anchor,enter_reason) VALUES(?,?,?,?)').run(pool,at,anchor,why);
+ log(db,pool,'rotation','ENTER',{anchorExclusive:anchor,enteredMs:at,reason:why});
+}
+export function closePool(db,pool,at,why,allowPending=false){
+ const r=db.prepare('SELECT * FROM pool_intervals WHERE pool=? AND exit_ms IS NULL').get(pool);
+ assert(r&&at>=r.entered_ms,'POOL_INTERVAL_EXIT');
+ if(!allowPending)assert(!hasPending(db,pool),'POOL_PENDING_WINDOW');
+ const watermark=db.prepare('SELECT watermark FROM pool_state WHERE pool=?').get(pool).watermark;
+ db.prepare('UPDATE pool_intervals SET exit_ms=?,exit_watermark=?,exit_reason=? WHERE id=?').run(at,watermark,why,r.id);
+ log(db,pool,'rotation','EXIT',{exitMs:at,watermark,reason:why,terminalSlotVerified:false});
+}
+export function applyTransition(db,action,anchor,at,d){
+ return atomic(db,()=>{
+  if(action.type==='REPLACE'){
+   assert(!d.pinned.includes(action.previousPool),'PINNED_ROTATION');
+   closePool(db,action.previousPool,at,action.reason);
+  }else assert(action.type==='ADD','POOL_ACTION');
+  addPool(db,action.pool,anchor,at,action.reason,d.maxActive);
+ });
+}
+export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,discover=discoverPools,clock=Date.now}){
+ const d=discoveryConfig(c);
+ // Reattach persisted memberships before discovering replacements.
+ for(const p of openIntervals(db))startPool(p.pool);
+ while(running()){
+  try{
+   // Fixed pools are admitted even if the free REST discovery endpoint is unavailable.
+   for(const pool of d.pinned)if(running()&&!openIntervals(db).some(p=>p.pool===pool)){
+    const anchor=await rpc('getSlot',[{commitment:'finalized'}]);if(!running())break;
+    applyTransition(db,{type:'ADD',pool,reason:'PINNED'},anchor,clock(),d);startPool(pool);
+   }
+   if(!running())break;
+   const report=await discover(c,activeState(db),{now:clock()});
+   if(!running())break;
+   atomic(db,()=>{
+    for(const p of report.plan.observedActive)db.prepare('UPDATE pool_intervals SET cold_streak=?,last_observed_ms=? WHERE pool=? AND exit_ms IS NULL').run(p.coldStreak,p.lastObservedMs,p.pool);
+    log(db,null,'rotation','DISCOVERY',{candidates:report.candidates.length,missingActive:report.missingActive,actions:report.plan.actions});
+   });
+   for(const action of report.plan.actions){
+    if(!running())break;
+    const old=action.previousPool;
+    if(old&&hasPending(db,old)){log(db,old,'rotation','DEFERRED',{reason:'POOL_PENDING_WINDOW'});continue}
+    // Stop after in-flight lane calls settle. If a window began meanwhile,
+    // resume instead of skipping its uncommitted rows.
+    if(old)await stopPool(old);
+    let applied=false;
+    try{
+     if(!running())break;
+     if(old&&hasPending(db,old)){log(db,old,'rotation','DEFERRED',{reason:'POOL_PENDING_WINDOW'});continue}
+     const anchor=await rpc('getSlot',[{commitment:'finalized'}]);
+     if(!running())break;
+     applyTransition(db,action,anchor,clock(),d);applied=true;startPool(action.pool);
+    }catch(e){const r=reason(e);log(db,action.pool,'rotation','FAILED',{reason:r});handle(r)}
+    finally{if(old&&!applied&&running())startPool(old)}
+   }
+  }catch(e){const r=reason(e);log(db,null,'rotation','FAILED',{reason:r});handle(r)}
+  const next=clock()+d.intervalSeconds*1000;
+  while(running()&&clock()<next)await pause(Math.min(1000,next-clock()));
+ }
+}
+export function finishIntervals(db,end){
+ atomic(db,()=>{for(const p of openIntervals(db))closePool(db,p.pool,Math.max(p.entered_ms,end),'STUDY_PERIOD_ENDED',true)});
+}
+export function studyPools(db,c){return c.dynamicPools?db.prepare('SELECT pool FROM pool_state ORDER BY pool').all().map(r=>r.pool):c.pools}
+export function expectedPartitions(db,c,start,end){
+ const keys=new Set();
+ const intervals=c.dynamicPools?allIntervals(db):c.pools.map(pool=>({pool,entered_ms:start,exit_ms:end}));
+ for(const r of intervals){
+  const lo=Math.max(start,r.entered_ms),hi=Math.min(end,r.exit_ms??end);
+  for(let day=Math.floor(lo/86400000);hi>lo&&day<=Math.floor((hi-1)/86400000);day++)
+   keys.add(r.pool+':'+new Date(day*86400000).toISOString().slice(0,10));
+ }
+ // Block time may precede local admission around midnight. Preserve such
+ // committed observations within the study's UTC date range.
+ if(c.dynamicPools)for(const r of db.prepare("SELECT DISTINCT t.pool,date(t.block_time,'unixepoch') AS day FROM transactions t JOIN pool_state p ON p.pool=t.pool WHERE t.slot>p.anchor AND t.slot<=p.watermark AND t.block_time>=? AND t.block_time<?").all(Math.floor(start/86400000)*86400,Math.ceil(end/1000)))if(r.day)keys.add(r.pool+':'+r.day);
+ return keys;
+}

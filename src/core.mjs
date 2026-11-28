@@ -12,7 +12,8 @@ export const addr=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v
 export const METHODS=['getSlot','getMultipleAccounts','getSignaturesForAddress','getTransaction','getBlock'];
 export const BATCH_METHOD='getTransactionsForAddress';
 export function config(c){
- assert(Array.isArray(c.pools)&&c.pools.length>=1&&c.pools.length<=5&&new Set(c.pools).size===c.pools.length&&c.pools.every(addr),'POOL_CONFIG');
+ c.dynamicPools??=false;assert(typeof c.dynamicPools==='boolean','DYNAMIC_CONFIG');
+ assert(Array.isArray(c.pools)&&c.pools.length>=(c.dynamicPools?0:1)&&c.pools.length<=5&&new Set(c.pools).size===c.pools.length&&c.pools.every(addr),'POOL_CONFIG');
  assert(['alchemy','zan','custom','public'].includes(c.provider),'PROVIDER');
  for(const k of ['snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions'])assert(Number.isSafeInteger(c[k])&&c[k]>0,'CONFIG_'+k);
  assert(c.snapshotSeconds>=10&&c.transactionSeconds>=15&&c.indexSeconds>=30&&c.runDays<=30&&c.spacingMs>=250&&c.maxPages<=100&&c.maxTransactions<=10000,'CONFIG_BOUNDS');
@@ -38,6 +39,9 @@ export function openDb(path){
  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
  db.exec(`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS pool_state(pool TEXT PRIMARY KEY,anchor INTEGER NOT NULL,watermark INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS pool_intervals(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,entered_ms INTEGER NOT NULL,anchor INTEGER NOT NULL,exit_ms INTEGER,exit_watermark INTEGER,enter_reason TEXT NOT NULL,exit_reason TEXT,cold_streak INTEGER NOT NULL DEFAULT 0,last_observed_ms INTEGER);
+ CREATE UNIQUE INDEX IF NOT EXISTS pool_interval_open ON pool_intervals(pool) WHERE exit_ms IS NULL;
+ CREATE INDEX IF NOT EXISTS pool_interval_history ON pool_intervals(pool,entered_ms);
  CREATE TABLE IF NOT EXISTS budget_history(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,old_total INTEGER,old_daily INTEGER,new_total INTEGER NOT NULL,new_daily INTEGER NOT NULL,used_total INTEGER NOT NULL,used_today INTEGER NOT NULL,day TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rpc_usage(day TEXT,method TEXT,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(day,method));
  CREATE TABLE IF NOT EXISTS rpc_evidence(id INTEGER PRIMARY KEY,method TEXT NOT NULL,received_ms INTEGER NOT NULL,request_json TEXT NOT NULL,body_gzip BLOB NOT NULL,body_sha TEXT NOT NULL,body_bytes INTEGER NOT NULL);

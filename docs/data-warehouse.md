@@ -52,3 +52,5 @@
 仅小时任务启用增量模式；按日变动追踪及24小时本地缓存减少重复 hash 和读取。缓存命中不是本轮全量哈希校验，输出 cachedPartitions/cachedRevisions/fullHashAudit 可区分。手动默认及最终收尾强制全量；不改变六表和 manifest 格式。缓存不是长期数据，删除即可重建。
 
 本地路径隔离：默认 data/collector.sqlite 保持 data/archive；其他数据库使用 <db>.study/archive，报告同一研究根目录 reports。旧非默认库共享目录不自动迁移，需重导出核对。Drive 仍按 study identity 隔离，路径契约不变。
+
+动态研究：catalog 增加 dynamicPools=true 与 poolIntervals，study ID 绑定 startedMs 和数据库持久化 epoch，不随 pool 增加改变。pools 记录所有曾采集池的首个 anchor，区间记录每次独立 anchor、entered_ms、exit_ms、exit_watermark 及进入退出原因。Parquet 六表不变，消费者必须按区间识别时间空档，不能将退出期间插值为连续样本。动态归档仅活动日期及研究范围内已提交交易的 UTC 日期。固定模式不变。

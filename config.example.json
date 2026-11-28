@@ -36,5 +36,6 @@
     "minHoldHours": 6,
     "intervalSeconds": 300,
     "coldChecks": 3
-  }
+  },
+  "dynamicPools": false
 }

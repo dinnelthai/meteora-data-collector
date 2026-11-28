@@ -96,7 +96,7 @@ def sync_revision(src,dest,pool,day,anchor,published=False):
     copy_verified(src/"manifest.json",rev/"manifest.json",file_sha(src/"manifest.json"))
     manifest(rev,pool,day,anchor)
     return "COPIED_LOCAL"
-def publish_catalog(study_dir,name,ms,pools,entries):
+def publish_catalog(study_dir,name,ms,pools,entries,intervals=None):
     """Catalog contains only revisions verified during this synchronization."""
     entries=sorted(entries,key=lambda x:(x["pool"],x["day"],x["revision"]))
     keys={(e["pool"],e["day"],e["revision"]) for e in entries}
@@ -105,10 +105,14 @@ def publish_catalog(study_dir,name,ms,pools,entries):
           "pools":[{"pool":p,"anchorExclusive":a} for p,a in sorted(pools.items())],
           "generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"revisions":entries,
           "historyComplete":False,"exactReplayReady":False,"cloudUploadVerified":False}
+    if intervals is not None:data.update(dynamicPools=True,poolIntervals=intervals)
     path=study_dir/"catalog.json"
     if path.exists() or path.is_symlink():
         old=json.loads(safe_file(path).read_text())
-        require(old.get("kind")==data["kind"] and old.get("study")==name and old.get("pools")==data["pools"],"CATALOG_SCOPE")
+        require(old.get("kind")==data["kind"] and old.get("study")==name,"CATALOG_SCOPE")
+        if intervals is not None:
+            require(old.get("dynamicPools") is True and all(pools.get(x["pool"])==x["anchorExclusive"] for x in old["pools"]),"CATALOG_SCOPE")
+        else:require(old.get("pools")==data["pools"],"CATALOG_SCOPE")
         old_keys={(e["pool"],e["day"],e["revision"]) for e in old["revisions"]}
         require(old_keys<=keys,"CATALOG_PREVIOUS_REVISION_MISSING")
         old_stable={k:v for k,v in old.items() if k!="generatedAt"}
@@ -134,9 +138,14 @@ def study(db):
     start=db.execute("SELECT v FROM meta WHERE k='startedMs'").fetchone()
     require(start is not None,"STUDY_NOT_STARTED")
     pools={r["pool"]:r["anchor"] for r in db.execute("SELECT pool,anchor FROM pool_state ORDER BY pool")}
-    require(pools and all(POOL.fullmatch(p) for p in pools),"STUDY_POOLS")
+    dynamic=db.execute("SELECT v FROM meta WHERE k='dynamicPools'").fetchone()
+    require((pools or dynamic) and all(POOL.fullmatch(p) for p in pools),"STUDY_POOLS")
     ms=int(start[0])
-    name="study-"+str(ms)+"-"+hashlib.sha256(canonical(pools).encode()).hexdigest()[:16]
+    if dynamic:
+        epoch=db.execute("SELECT v FROM meta WHERE k='archiveTrackingEpoch'").fetchone();require(epoch,"STUDY_EPOCH")
+        identity={"dynamicEpoch":epoch[0]}
+    else:identity=pools
+    name="study-"+str(ms)+"-"+hashlib.sha256(canonical(identity).encode()).hexdigest()[:16]
     return ms,pools,name
 def run(c,final=False,incremental=False):
     require(c.get("driveSyncEnabled") is True,"DRIVE_SYNC_NOT_ENABLED")
@@ -151,12 +160,16 @@ def run(c,final=False,incremental=False):
 def sync_study(c,dbpath,src,dest,final=False,incremental=False):
     db=sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True)
     try:
+        db.execute('BEGIN')
         ms,pools,name=study(db)
+        dynamic=db.execute("SELECT v FROM meta WHERE k='dynamicPools'").fetchone()
+        intervals=[dict(r) for r in db.execute('SELECT id,pool,entered_ms,anchor,exit_ms,exit_watermark,enter_reason,exit_reason FROM pool_intervals ORDER BY id')] if dynamic else None
         end=db.execute("SELECT v FROM meta WHERE k='endsMs'").fetchone()
         end_ms=int(end[0]) if end else None
         if final:require(end_ms is not None and ms<end_ms<=int(dt.datetime.now(dt.timezone.utc).timestamp()*1000),'STUDY_NOT_ENDED')
     finally:db.close()
-    require(set(pools)==set(c["pools"]),"POOL_SCOPE_MISMATCH")
+    require(bool(dynamic)==bool(c.get("dynamicPools",False)),"DYNAMIC_SCOPE")
+    if not dynamic:require(set(pools)==set(c["pools"]),"POOL_SCOPE_MISMATCH")
     study_dir=child_dir(child_dir(dest,'datasets'),name)
     entries=[]
     published=set();old_entries={}
@@ -211,7 +224,7 @@ def sync_study(c,dbpath,src,dest,final=False,incremental=False):
                         src_stamp=stamps(rev,names);dst_stamp=stamps(dst,names)
                         if src_stamp is not None and dst_stamp is not None:
                             next_cache[cache_key]={"verifiedMs":now_ms(),"source":src_stamp,"dest":dst_stamp,"entry":entry}
-    catalog=publish_catalog(study_dir,name,ms,pools,entries)
+    catalog=publish_catalog(study_dir,name,ms,pools,entries,intervals)
     if incremental:save_cache(cache_path,scope,next_cache)
     return {"status":"LOCAL_COPY_VERIFIED" if not cached_count else "LOCAL_COPY_CACHED","study":name,"revisions":counts,"cachedRevisions":cached_count,"fullHashAudit":cached_count==0,
             "catalog":f"datasets/{name}/catalog.json","catalogRevisions":len(catalog["revisions"]),

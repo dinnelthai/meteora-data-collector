@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.10.0）
+## 当前版本（0.10.1）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -122,4 +122,8 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 通过 Meteora 官方 GET /pools 按 volume_1h:desc 获取前100个非黑名单候选，客户端检查 TVL、24h/1h 成交量、创建时间、手续费与 token 地址，按1h成交量、1h手续费、TVL排序。config.json 的 pools 在计划中视为固定池，discovery.maxActive 默认5，动态席位为剩余名额。初始阈值见 config.example.json。无需 RPC URL，不修改 SQLite 或现有采集配置。
 
-可选第二参数为当前实际活动池 JSON 数组，每项 pool、enteredMs、coldStreak、lastObservedMs；输出 plan.observedActive 是观察状态更新，不代表切换已执行。候选外的动态在采池查询详情；接口失败不计冷却，低于准入且至少6小时、连续3次有效观察、存在更高1h成交量候选才建议替换。默认观察间隔300秒，重复过快不计数，超出两倍间隔重新计数。D03/D04 尚未接通，命令只输出一次计划，不自动轮询、增减池、启动付费RPC或改写研究身份。官方 API 文档 https://docs.meteora.ag/api-reference/dlmm/pools/pools 。真实 REST 可用性需本机验收。
+可选第二参数为当前实际活动池 JSON 数组，每项 pool、enteredMs、coldStreak、lastObservedMs；输出 plan.observedActive 是观察状态更新，不代表切换已执行。候选外的动态在采池查询详情；接口失败不计冷却，低于准入且至少6小时、连续3次有效观察、存在更高1h成交量候选才建议替换。默认观察间隔300秒，重复过快不计数，超出两倍间隔重新计数。discover 命令始终只输出一次计划，不自动轮询、增减池、启动付费RPC或改写研究身份。官方 API 文档 https://docs.meteora.ag/api-reference/dlmm/pools/pools 。真实 REST 可用性需本机验收。
+
+## 动态采集模式（D03/D04）
+
+新研究数据库设置 dynamicPools=true，pools 为固定池列表（可为空），discovery.maxActive 为并发上限。启动命令不变；自动每5分钟发现候选、增加或替换，所有池共享本研究 RPC limiter、额度和 SQLite。原 fixed 模式默认不变，不能原地转换固定研究。动态选池配置在研究开始后锁定。替换先检查旧池是否存在未提交窗口，再等待该池运行中的任务结束并重新检查；仍有未提交窗口时延迟替换。重新加入使用新 finalized anchor，保留原始记录和首次 anchor，不回补停止期间数据。实际采集区间保存在 pool_intervals；退出 watermark 不代表链上最终 slot。质量按有效区间计算，不跨空档构造市场窗口。归档只生成实际活动日（加上研究范围内已提交交易的 UTC 日期）；Drive catalog 使用稳定研究 ID 并追加已采池及区间。动态 mode 仍需真实接口及本机联调，默认关闭；启用前按预算先设 maxActive=2。研究结束后不再请求 RPC，关闭活动区间并离线收尾。固定模式路径与 catalog 不变。

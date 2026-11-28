@@ -9,8 +9,11 @@ import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,a
 import {buildReport} from './report-core.mjs';
 import {finalizeStudy} from './finalize.mjs';
 import {archiveJob} from './archive-lane.mjs';
+import {discoveryConfig} from './pool-discovery.mjs';
+import {rotatePools,finishIntervals} from './pool-rotation.mjs';
 const configPath=process.argv[2]??'config.json';
 const c=config(JSON.parse(readFileSync(configPath,'utf8')));
+if(c.dynamicPools)discoveryConfig(c);
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
 let cancelled=false;
@@ -37,10 +40,15 @@ try{
  fd=acquireLock(lock,owner);
  requireDisk(c);
  db=openDb(c.db);
- const identity=JSON.stringify({pools:[...c.pools].sort(),provider:c.provider,costs:c.costs});
+ const identity=JSON.stringify({pools:[...c.pools].sort(),provider:c.provider,costs:c.costs,...(c.dynamicPools?{dynamicPools:true,discovery:discoveryConfig({...c,pools:[...c.pools].sort()})}:{})});
  const prior=db.prepare('SELECT v FROM meta WHERE k=?').get('identity');
  if(prior)assert(prior.v===identity,'STUDY_IDENTITY_CHANGED');
  else db.prepare('INSERT INTO meta VALUES(?,?)').run('identity',identity);
+ if(c.dynamicPools){
+  const old=db.prepare("SELECT v FROM meta WHERE k='dynamicPools'").get();
+  assert(old||!db.prepare('SELECT 1 FROM pool_state LIMIT 1').get(),'DYNAMIC_NEW_DB_REQUIRED');
+  db.prepare("INSERT OR IGNORE INTO meta VALUES('dynamicPools','1')").run();
+ }
  const mode=db.prepare('SELECT v FROM meta WHERE k=?').get('transactionMode');
  if(mode)assert(mode.v===c.transactionMode,'STUDY_TRANSACTION_MODE_CHANGED');
  else {assert(c.transactionMode==='standard'||!db.prepare('SELECT 1 FROM transactions LIMIT 1').get(),'NEW_DB_REQUIRED_FOR_BATCH');db.prepare('INSERT INTO meta VALUES(?,?)').run('transactionMode',c.transactionMode)}
@@ -54,7 +62,7 @@ try{
  if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
  recordBudget(db,c);
  // Snapshot the validated operational settings so editing config.json during a run cannot redirect archive/sync.
- runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
+ runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot','dynamicPools','discovery'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
  if(Date.now()>=ends)stopNow('STUDY_PERIOD_ENDED');
  status(stop?'FINALIZING':'STARTING');
  if(!stop)assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
@@ -84,7 +92,7 @@ try{
  }
  const maintenanceJob=maintenance();
  try{
-  for(const pool of c.pools){
+  if(!c.dynamicPools)for(const pool of c.pools){
    let failures=0;
    while(!stop&&Date.now()<ends&&!db.prepare('SELECT 1 FROM pool_state WHERE pool=?').get(pool)){
     try{
@@ -93,15 +101,15 @@ try{
     }catch(e){const r=reason(e);log(db,pool,'study','FAILED',{reason:r});const until=handle(r)||Date.now()+retryDelay(++failures);while(!stop&&Date.now()<Math.min(until,ends))await pause(1000)}
    }
   }
-  const hints=new Map(),lanes=c.pools.flatMap(pool=>[
+  const hints=new Map(),makeLanes=pool=>[
    {pool,name:'snapshot',every:c.snapshotSeconds,paid:true,fn:()=>snapshot(db,rpc,pool,hints,observationGuard)},
    {pool,name:'indexed',every:c.indexSeconds,paid:false,fn:()=>indexed(db,pool,observationGuard)},
    {pool,name:'transactions',every:c.transactionSeconds,paid:true,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
    {pool,name:'decode',every:10,paid:false,fn:()=>decodePending(db,pool,100)}
-  ]).map(x=>({...x,next:0,failures:0}));
-  async function lane(l){
+  ].map(x=>({...x,next:0,failures:0}));
+  async function lane(l,active=()=>true){
    const k=l.pool+':'+l.name;health[k]={state:'IDLE',failures:0,lastSuccessAt:null,lastAttemptAt:null};
-   while(!stop&&Date.now()<ends){
+   while(!stop&&Date.now()<ends&&active()){
     const wait=Math.max(l.next,l.paid?rpcPausedUntil:0)-Date.now();
     if(wait>0){await pause(Math.min(wait,1000));continue}
     l.next=Date.now()+l.every*1000;
@@ -114,10 +122,24 @@ try{
    }
    health[k].state='STOPPED';
   }
-  if(!stop)await Promise.all(lanes.map(lane));
+  if(!stop&&c.dynamicPools){
+   const jobs=new Map(),running=()=>!stop&&Date.now()<ends;
+   const startPool=pool=>{
+    assert(!jobs.has(pool),'POOL_ALREADY_RUNNING');
+    const job={active:true,promise:null};
+    jobs.set(pool,job);job.promise=Promise.all(makeLanes(pool).map(l=>lane(l,()=>job.active)));
+   };
+   const stopPool=async pool=>{
+    const job=jobs.get(pool);if(!job)return;
+    job.active=false;await job.promise;jobs.delete(pool);hints.delete(pool);
+   };
+   try{await rotatePools({db,c,rpc,startPool,stopPool,running,handle})}
+   finally{await Promise.all([...jobs.keys()].map(stopPool))}
+  }else if(!stop)await Promise.all(c.pools.flatMap(makeLanes).map(l=>lane(l)));
   if(!stop)stopNow('STUDY_PERIOD_ENDED');
  }finally{if(!stop)stopNow('WORKER_EXIT');await maintenanceJob}
  if(stopReason==='STUDY_PERIOD_ENDED'&&!cancelled){
+  if(c.dynamicPools)finishIntervals(db,ends);
   const result=await finalizeStudy(db,c,runConfigPath,{cancelled:()=>cancelled,checkDisk:()=>requireDisk(c),status});
   log(db,null,'finalize',result.phase,{reason:result.reason});
   if(result.phase==='RETRY_REQUIRED'&&!cancelled)process.exitCode=1;
