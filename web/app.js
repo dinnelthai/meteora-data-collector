@@ -89,5 +89,5 @@ $('save').onclick=()=>{
  }catch{$('notice').textContent='RPC 成本 JSON 格式错误'}
 };
 $('start').onclick=()=>{if(confirm('开始真实只读采集，将消耗已配置的 RPC 额度。确认启动？'))action('/api/start',{confirm:true})};
-$('stop').onclick=()=>{if(confirm('停止本管理台启动的采集服务？'))action('/api/stop',{confirm:true})};
+$('stop').onclick=()=>{if(confirm('停止后台采集服务？关闭网页或 Web 服务本身不会停止采集。'))action('/api/stop',{confirm:true})};
 await refresh();setInterval(refresh,10000);

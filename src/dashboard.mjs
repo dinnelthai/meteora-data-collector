@@ -1,13 +1,14 @@
 import {createServer} from 'node:http';
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,mkdirSync,openSync,closeSync} from 'node:fs';
 import {spawn} from 'node:child_process';
-import {resolve} from 'node:path';
+import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {config,assert,reason} from './core.mjs';
 import {loadConfig,savePools,locked,view} from './dashboard-core.mjs';
 import {initConfig,rpcEndpoint,validateEndpoint,writeEndpoint,settingsUpdate,startCheck} from './setup.mjs';
 import {atomicJson} from './runtime.mjs';
+import {supervisorIdentity,requestStop} from './control.mjs';
 const supervisorScript=fileURLToPath(new URL('./supervisor.mjs',import.meta.url));
 const cfg=resolve(process.argv[2]??'config.json'),port=Number(process.env.DASHBOARD_PORT??8791);
 assert(Number.isInteger(port)&&port>=1024&&port<=65535,'PORT');
@@ -21,7 +22,10 @@ function readiness(c){
 function startCollector(){
  assert(!child,'COLLECTOR_RUNNING');const c=loadConfig(cfg);assert(!locked(c),'COLLECTOR_LOCKED');
  const endpoint=rpcEndpoint();startCheck(c,endpoint);
- child=spawn(process.execPath,[supervisorScript,cfg],{stdio:'inherit',env:{...process.env,SOLANA_RPC_URL:endpoint}});
+ mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
+ const fd=openSync(c.db+'.supervisor.log','a',0o600);
+ try{child=spawn(process.execPath,[supervisorScript,cfg],{detached:true,stdio:['ignore',fd,fd],env:{...process.env,SOLANA_RPC_URL:endpoint}})}finally{closeSync(fd)}
+ child.unref();
  const running=child;lastExit=null;startError=null;
  running.once('error',()=>{if(child===running)child=null;lastExit={code:1,reason:'SPAWN_FAILED'}});
  running.once('exit',(code,signal)=>{if(child===running)child=null;lastExit={code,signal}});
@@ -42,7 +46,7 @@ const server=createServer(async(req,res)=>{
   if(req.method==='GET'&&Object.hasOwn(staticFiles,path)){
    const [file,type]=staticFiles[path];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store'});res.end(readFileSync(new URL('../web/'+file,import.meta.url)));return;
   }
-  if(req.method==='GET'&&path==='/api/state'){json(res,200,{...view(loadConfig(cfg)),setup:readiness(loadConfig(cfg)),token,ownedRunning:!!child,lastExit,startError});return}
+  if(req.method==='GET'&&path==='/api/state'){json(res,200,{...view(loadConfig(cfg)),setup:readiness(loadConfig(cfg)),token,ownedRunning:!!child||!!supervisorIdentity(loadConfig(cfg).db),lastExit,startError});return}
   if(req.method==='GET'&&path==='/api/report'){
    const r=view(loadConfig(cfg)).report;assert(r,'REPORT_NOT_AVAILABLE');
    res.setHeader('Content-Disposition','attachment; filename="collector-acceptance.json"');json(res,200,r);return;
@@ -62,12 +66,12 @@ const server=createServer(async(req,res)=>{
     assert(body.confirm===true,'CONFIRM_REQUIRED');startCollector();
     json(res,202,{status:'START_REQUESTED'});return;
    }
-   if(path==='/api/stop'){assert(child&&body.confirm===true,'NO_OWNED_PROCESS_OR_CONFIRMATION');child.kill('SIGTERM');json(res,202,{status:'STOP_REQUESTED'});return}
+   if(path==='/api/stop'){assert(body.confirm===true,'CONFIRM_REQUIRED');json(res,202,requestStop(loadConfig(cfg).db));return}
   }
   json(res,404,{error:'NOT_FOUND'});
  }catch(e){json(res,400,{error:reason(e)})}
 });
-function shutdown(){if(closing)return;closing=true;server.close();child?.kill('SIGTERM')}
+function shutdown(){if(closing)return;closing=true;server.close()}
 process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
 server.on('error',e=>{console.error(e.code==='EADDRINUSE'?'DASHBOARD_PORT_IN_USE: '+port:'DASHBOARD_LISTEN_FAILED');process.exitCode=1});
 server.listen(port,'127.0.0.1',()=>{

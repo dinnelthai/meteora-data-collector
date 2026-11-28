@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {config,pause,reason,assert} from './core.mjs';
 import {acquireLock,atomicJson,readStatus,releaseExitedChild,heartbeatStale,retryDelay} from './runtime.mjs';
+import {stopRequested} from './control.mjs';
 const mainScript=fileURLToPath(new URL('./main.mjs',import.meta.url));
 const cfg=resolve(process.argv[2]??'config.json'),c=config(JSON.parse(readFileSync(cfg,'utf8')));
 const lock=c.db+'.supervisor.lock',workerLock=c.db+'.collector.lock',statusPath=c.db+'.status.json',supervisorPath=c.db+'.supervisor.json';
@@ -12,12 +13,14 @@ mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 let fd,child,stopping=false,killAt=0,failures=0;
 const owner=randomUUID();
 const update=(state,detail={})=>atomicJson(supervisorPath,{schemaVersion:1,pid:process.pid,at:Date.now(),state,restarts:failures,...detail});
-function stop(){stopping=true;if(child){child.kill('SIGTERM');killAt=Date.now()+30000}}
+function stop(){if(stopping)return;stopping=true;if(child){child.kill('SIGTERM');killAt=Date.now()+30000}}
+function pollStop(){if(stopRequested(c.db,owner,process.pid))stop()}
 process.on('SIGINT',stop);process.on('SIGTERM',stop);
 try{
  fd=acquireLock(lock,owner);
  assert(!existsSync(workerLock),'WORKER_LOCK_PRESENT');
  while(!stopping){
+  pollStop();if(stopping){update('STOPPED',{reason:'STOP_REQUESTED'});break}
   const started=Date.now();let result=null,watchdog=false;
   child=spawn(process.execPath,['--env-file-if-exists=.env',mainScript,cfg],{stdio:['inherit','inherit','pipe'],env:{...process.env,COLLECTOR_RUN_OWNER:owner}});
   const pid=child.pid;let lastReason=null,stderrLine='';
@@ -26,6 +29,7 @@ try{
   child.once('exit',(code,signal)=>{result={code,signal}});
   update('RUNNING',{workerPid:pid??null});
   while(!result){
+   pollStop();
    if(!stopping&&!watchdog&&heartbeatStale(readStatus(statusPath),pid,Date.now(),started,c.watchdogSeconds*1000)){
     watchdog=true;child.kill('SIGTERM');killAt=Date.now()+30000;update('WATCHDOG_RESTART',{workerPid:pid??null});
    }
@@ -39,7 +43,7 @@ try{
   failures++;update('RESTART_BACKOFF',{exitCode:result.code,signal:result.signal,reason:lastReason});
   if(failures>=10){update('RESTART_LIMIT',{reason:lastReason});process.exitCode=1;break}
   const until=Date.now()+retryDelay(failures);
-  while(!stopping&&Date.now()<until)await pause(1000);
+  while(!stopping&&Date.now()<until){pollStop();if(!stopping)await pause(1000)}
   if(stopping)update('STOPPED',{reason:'SIGNAL_DURING_BACKOFF'});
  }
 }catch(e){console.error(reason(e));process.exitCode=1}

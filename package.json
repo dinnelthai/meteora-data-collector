@@ -1,6 +1,6 @@
 {
   "name": "meteora-data-collector",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,7 +14,8 @@
     "dashboard": "node src/dashboard.mjs",
     "redecode": "node src/redecode.mjs",
     "discover": "node src/discover.mjs",
-    "collect": "node --env-file-if-exists=.env src/main.mjs"
+    "collect": "node --env-file-if-exists=.env src/main.mjs",
+    "stop": "node src/stop.mjs"
   },
   "dependencies": {
     "@coral-xyz/anchor": "0.31.0",

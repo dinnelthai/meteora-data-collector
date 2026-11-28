@@ -60,7 +60,7 @@
 
 本项目只生产数据：不执行交易、LP 操作，不管理钱包，不做 AI 预测、策略优化或回测，不建设复杂运维系统。业务完整度第一，优先确保数据准确性、覆盖率、研究可用性和真实环境联调；不因非核心功能扩大工程范围。原始证据保留本机，Google Drive 仅同步批准的研究副本。
 
-## 当前版本（0.11.0）
+## 当前版本（0.11.1）
 
 - 支持固定池、混合及全自动动态池模式；最多同时采集 5 个池，建议动态模式先 2 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -77,7 +77,7 @@ Node.js >=22.13，进入项目目录后只需：
 
 首次自动安装缺失的 Node 依赖并初始化 config.json，默认动态发现活跃 DLMM 池（同时上限初始为2，可在网页配置1–5，不是算法写死）。管理台默认 http://127.0.0.1:8791，可用 DASHBOARD_PORT 改端口。缺少 RPC 时只打开管理台，请在“配置”（http://127.0.0.1:8791/settings）填写 RPC、供应商、预算和成本、池数、归档/Drive 配置，保存后点击启动。已有有效配置与 RPC 时统一入口自动启动采集（会消耗配置的 RPC 预算）。旧的空固定池配置仅在不存在数据库和运行锁时自动迁移为动态模式；已有研究不改变身份。停止后再修改配置，已有数据库的池数、供应商、成本和采集模式锁定。
 
-RPC URL 仅保存在本机 .env（不回显）；默认计费仅为估算，请核对实际账户。Drive 需要已挂载目录、明确 opt-in 标记与 Python 归档依赖；详见数据仓库契约。单独启动采集可用 npm run collect；只启动管理台可用 npm run dashboard；不要同时启动多个采集进程。macOS 可用 caffeinate -i npm start 防休眠。Ctrl+C 停止统一入口及其子进程。旧管理台占用端口时先退出旧进程，不自动终止其他应用。
+RPC URL 仅保存在本机 .env（不回显）；默认计费仅为估算，请核对实际账户。Drive 需要已挂载目录、明确 opt-in 标记与 Python 归档依赖；详见数据仓库契约。单独启动采集可用 npm run collect；只启动管理台可用 npm run dashboard；不要同时启动多个采集进程。macOS 可用 caffeinate -i npm start 防休眠。Ctrl+C 仅停止 Web 服务，后台采集与 supervisor 独立运行，关闭浏览器或终端不主动停止采集。再次 npm start 会连接已有研究，不重复启动。主动停止用网页停止按钮或 npm stop（发送匹配当前 supervisor 实例的请求，等待后台退出并释放锁）。后台日志保存在 <db>.supervisor.log。关机、系统睡眠或进程被强制结束仍会影响采集；没有开机自启。旧管理台占用端口时先退出旧进程，不自动终止其他应用。
 
 ## 长期无人值守运行
 
@@ -138,7 +138,7 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 ## 本地 Web 管理台
 
-运行 `npm run dashboard`，访问 http://127.0.0.1:8791（可用 DASHBOARD_PORT 修改）。六个页面：总览、采集池、数据质量、RPC 额度、日志与导出、配置。支持网页配置池模式、池数、RPC、预算、归档和 Drive；研究身份在数据库建立后锁定。启动按钮需确认，会启动 supervisor；停止只管理该 Dashboard 自己启动的进程。已有终端进程可查看，不能从此处停止。不要同时启动两个进程。退出 Dashboard 会请求其子进程停止；macOS 可用 caffeinate -i npm run dashboard。
+运行 `npm run dashboard`，访问 http://127.0.0.1:8791（可用 DASHBOARD_PORT 修改）。六个页面：总览、采集池、数据质量、RPC 额度、日志与导出、配置。支持网页配置池模式、池数、RPC、预算、归档和 Drive；研究身份在数据库建立后锁定。启动按钮需确认，会启动 supervisor；停止通过当前 supervisor 实例的停止请求文件处理，重开管理台仍可停止由 supervisor 管理的采集。直接 npm run collect 的进程须在其终端停止。不要同时启动两个进程。退出 Dashboard 不停止采集；macOS 可用 caffeinate -i npm run dashboard。
 
 状态每10秒刷新，数据质量使用每小时的报告，明确显示报告时间，不填充模拟数据。只监听 loopback，固定 Host、同源写请求及随机 action token；不提供远程部署或多用户认证。真实运行/UI 浏览器验收仍待完成。
 
