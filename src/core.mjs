@@ -41,7 +41,6 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS snapshot_metrics(pool TEXT,slot INTEGER,observed_ms INTEGER,active_id INTEGER,bin_step INTEGER,mint_x TEXT,mint_y TEXT,fee_present INTEGER,active_present INTEGER,occupied_bins INTEGER,inventory_x TEXT,inventory_y TEXT,PRIMARY KEY(pool,slot));
  CREATE INDEX IF NOT EXISTS metrics_time ON snapshot_metrics(pool,observed_ms);
  CREATE INDEX IF NOT EXISTS snapshots_time ON snapshots(pool,observed_ms);
- CREATE INDEX IF NOT EXISTS indexed_time ON indexed(pool,observed_ms);
  CREATE TABLE IF NOT EXISTS tx_metrics(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,summary TEXT,PRIMARY KEY(pool,signature));
  CREATE INDEX IF NOT EXISTS tx_metrics_time ON tx_metrics(pool,block_time);
  CREATE TABLE IF NOT EXISTS transactions(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,signature));
@@ -52,6 +51,7 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS decoded_transactions(pool TEXT,signature TEXT,slot INTEGER,tx_index INTEGER,status TEXT,swap_count INTEGER,liquidity_count INTEGER,gaps TEXT,raw_sha TEXT,report BLOB,PRIMARY KEY(pool,signature));
  CREATE INDEX IF NOT EXISTS decoded_slot ON decoded_transactions(pool,slot);
  CREATE TABLE IF NOT EXISTS indexed(pool TEXT,observed_ms INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,observed_ms));
+ CREATE INDEX IF NOT EXISTS indexed_time ON indexed(pool,observed_ms);
  CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY,at INTEGER,pool TEXT,lane TEXT,status TEXT,detail TEXT);
  CREATE INDEX IF NOT EXISTS logs_time ON logs(at);
  `);
