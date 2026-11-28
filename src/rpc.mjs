@@ -1,6 +1,7 @@
 import {assert,reserveForProvider,pause,log,reason,BATCH_METHOD} from './core.mjs';
 import {parseRpcJson,saveRpcEvidence} from './rpc-evidence.mjs';
-const failoverError=r=>r==='RPC_NETWORK_OR_TIMEOUT'||r==='RPC_HTTP_429'||r==='RPC_RESPONSE'||/^RPC_HTTP_5\d\d$/.test(r);
+const hardFailoverError=r=>r==='RPC_HTTP_401'||r==='RPC_HTTP_402'||r==='RPC_HTTP_403';
+const failoverError=r=>hardFailoverError(r)||r==='RPC_NETWORK_OR_TIMEOUT'||r==='RPC_HTTP_429'||r==='RPC_RESPONSE'||/^RPC_HTTP_5\d\d$/.test(r);
 export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
  const makeProfile=(p,ep)=>{
   const url=new URL(ep);assert(url.protocol==='https:','RPC_HTTPS_REQUIRED');
@@ -9,6 +10,7 @@ export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
  const providers=[makeProfile({id:'primary',provider:c.provider,quotaDaily:c.quotaDaily,quotaTotal:c.quotaTotal,spacingMs:c.spacingMs,costs:c.costs},endpoint)];
  for(const fb of options.fallbacks??[])providers.push(makeProfile(fb,fb.endpoint));
  const cooldownMs=options.cooldownMs??60000;
+ const hardCooldownMs=options.hardCooldownMs??600000;
  let id=0,tail=Promise.resolve(),activeId=null;
  async function callOne(p,method,params){
   await pause(Math.max(0,p.next-Date.now()));
@@ -50,7 +52,7 @@ export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
    }catch(e){
     const r=reason(e);
     if(i+1<ordered.length&&failoverError(r)){
-     p.cooldownUntil=Date.now()+cooldownMs;
+     p.cooldownUntil=Date.now()+(hardFailoverError(r)?hardCooldownMs:cooldownMs);
      log(db,null,'rpc','PROVIDER_FAILOVER',{from:p.id,provider:p.provider,reason:r,method});
      lastErr=e;continue;
     }

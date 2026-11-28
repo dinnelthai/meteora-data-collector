@@ -136,3 +136,27 @@ test('generic RPC pool accepts multiple accounts across ZAN, Helius, Chainstack 
  ];
  assert.equal(config(c).fallbackProviders.length,4);
 });
+
+test('failover triggers on HTTP 401/402/403 banned or out-of-credit providers',async()=>{
+ for(const status of [401,402,403]){
+  const db=openDb(':memory:');
+  try{
+   const c=baseConfig();
+   c.quotaDaily=200;c.quotaTotal=400;c.spacingMs=1;c.fallbackProviders[0].spacingMs=1;
+   const hosts=[];
+   const fetcher=async(url,init)=>{
+    const body=JSON.parse(init.body);
+    hosts.push(url.hostname);
+    if(url.hostname==='alchemy.example.com')return new Response('forbidden or out of credit',{status});
+    return okRes(body.id,777);
+   };
+   const rpc=rpcClient(db,c,'https://alchemy.example.com',fetcher,()=>{},{
+    fallbacks:[{...c.fallbackProviders[0],endpoint:'https://zan.example.com'}],
+    hardCooldownMs:600000
+   });
+   assert.equal(await rpc('getSlot',[]),777);
+   assert.equal(await rpc('getSlot',[]),777);
+   assert.deepEqual(hosts,['alchemy.example.com','zan.example.com','zan.example.com']);
+  }finally{db.close()}
+ }
+});
