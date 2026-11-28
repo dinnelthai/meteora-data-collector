@@ -75,7 +75,7 @@ Node.js >=22.13，进入项目目录后只需：
 
     npm start
 
-首次自动安装缺失的 Node 依赖并初始化 config.json，默认动态发现活跃 DLMM 池（同时上限初始为2，可在网页配置1–5，不是算法写死）。管理台默认 http://127.0.0.1:8791，可用 DASHBOARD_PORT 改端口。缺少 RPC 时只打开管理台，请在“采集池”填写 RPC、供应商、预算和成本、池数、归档/Drive 配置，保存后点击启动。已有有效配置与 RPC 时统一入口自动启动采集（会消耗配置的 RPC 预算）。旧的空固定池配置仅在不存在数据库和运行锁时自动迁移为动态模式；已有研究不改变身份。停止后再修改配置，已有数据库的池数、供应商、成本和采集模式锁定。
+首次自动安装缺失的 Node 依赖并初始化 config.json，默认动态发现活跃 DLMM 池（同时上限初始为2，可在网页配置1–5，不是算法写死）。管理台默认 http://127.0.0.1:8791，可用 DASHBOARD_PORT 改端口。缺少 RPC 时只打开管理台，请在“配置”（http://127.0.0.1:8791/settings）填写 RPC、供应商、预算和成本、池数、归档/Drive 配置，保存后点击启动。已有有效配置与 RPC 时统一入口自动启动采集（会消耗配置的 RPC 预算）。旧的空固定池配置仅在不存在数据库和运行锁时自动迁移为动态模式；已有研究不改变身份。停止后再修改配置，已有数据库的池数、供应商、成本和采集模式锁定。
 
 RPC URL 仅保存在本机 .env（不回显）；默认计费仅为估算，请核对实际账户。Drive 需要已挂载目录、明确 opt-in 标记与 Python 归档依赖；详见数据仓库契约。单独启动采集可用 npm run collect；只启动管理台可用 npm run dashboard；不要同时启动多个采集进程。macOS 可用 caffeinate -i npm start 防休眠。Ctrl+C 停止统一入口及其子进程。旧管理台占用端口时先退出旧进程，不自动终止其他应用。
 
@@ -138,7 +138,7 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 ## 本地 Web 管理台
 
-运行 `npm run dashboard`，访问 http://127.0.0.1:8791（可用 DASHBOARD_PORT 修改）。五个页面：总览、采集池、数据质量、RPC 额度、日志与导出。支持网页配置池模式、池数、RPC、预算、归档和 Drive；研究身份在数据库建立后锁定。启动按钮需确认，会启动 supervisor；停止只管理该 Dashboard 自己启动的进程。已有终端进程可查看，不能从此处停止。不要同时启动两个进程。退出 Dashboard 会请求其子进程停止；macOS 可用 caffeinate -i npm run dashboard。
+运行 `npm run dashboard`，访问 http://127.0.0.1:8791（可用 DASHBOARD_PORT 修改）。六个页面：总览、采集池、数据质量、RPC 额度、日志与导出、配置。支持网页配置池模式、池数、RPC、预算、归档和 Drive；研究身份在数据库建立后锁定。启动按钮需确认，会启动 supervisor；停止只管理该 Dashboard 自己启动的进程。已有终端进程可查看，不能从此处停止。不要同时启动两个进程。退出 Dashboard 会请求其子进程停止；macOS 可用 caffeinate -i npm run dashboard。
 
 状态每10秒刷新，数据质量使用每小时的报告，明确显示报告时间，不填充模拟数据。只监听 loopback，固定 Host、同源写请求及随机 action token；不提供远程部署或多用户认证。真实运行/UI 浏览器验收仍待完成。
 

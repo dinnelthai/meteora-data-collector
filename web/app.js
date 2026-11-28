@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 let state=null,tab='overview',busy=false,dirty=false;
-const titles={overview:'采集总览',pools:'采集池配置',quality:'数据质量',quota:'RPC 额度',exports:'日志与导出'};
+const titles={overview:'采集总览',pools:'采集池',settings:'配置',quality:'数据质量',quota:'RPC 额度',exports:'日志与导出'};
 const fmt=v=>v==null?'—':typeof v==='number'?v.toLocaleString('en-US'):String(v);
 const pct=v=>v==null?'—':fmt(v)+'%';
 const date=v=>v==null?'—':new Date(v).toLocaleString();
@@ -43,21 +43,43 @@ function quota(s){
 }
 const identityFields=['mode','max-active','provider','tx-mode','costs','addresses'];
 const editableFields=['rpc-url','daily','total','archive','python','drive','drive-root'];
-function pools(s){
+function settings(s){
  const c=s.config,running=s.locked||s.ownedRunning;
  if(!dirty){$('mode').value=c.dynamicPools?'dynamic':'fixed';$('max-active').value=c.maxActive;$('provider').value=c.provider;$('tx-mode').value=c.transactionMode??'standard';$('daily').value=c.quotaDaily;$('total').value=c.quotaTotal;$('costs').value=JSON.stringify(c.costs,null,2);$('archive').checked=c.archiveEnabled;$('python').value=c.archivePython??'python3';$('drive').checked=c.driveSyncEnabled;$('drive-root').value=c.driveRoot??'';$('addresses').value=c.pools.join('\n')}
  for(const id of identityFields)$(id).disabled=running||s.hasDb;
  for(const id of editableFields)$(id).disabled=running;
  $('save').disabled=running||busy;$('rpc-state').textContent=s.setup.rpcConfigured?'已配置 RPC（不显示密钥）':'尚未配置 RPC';
  $('pool-lock').textContent=running?'停止采集后才能修改配置。':s.hasDb?'已存在研究：仅修改 RPC、预算和存储。':'保存配置后即可启动。';
- const a=panel(clear($('settings')),'当前采集配置');table(a,['配置','值'],Object.entries(c).filter(([k])=>!['pools','costs'].includes(k)))
+ const a=panel(clear($('settings-summary')),'当前采集配置');table(a,['配置','值'],Object.entries(c).filter(([k])=>!['pools','costs'].includes(k)))
 }
 function exportsView(s){$('report-time').textContent=s.report?'报告时间：'+date(s.report.createdAt):'尚无报告';$('download').classList.toggle('disabled',!s.report);$('download').setAttribute('aria-disabled',String(!s.report));const a=panel(clear($('logs')),'最近100条运行日志');table(a,['时间','池','任务','状态','详情'],(s.live?.logs??[]).map(r=>[date(r.at),short(r.pool),r.lane,r.status,r.detail]))}
-const pages={overview,pools,quality,quota,exports:exportsView};
-function render(s){$('status').textContent=s.heartbeatStale?'心跳过期':s.runtime?.state??(s.ownedRunning?'启动中':'未启动');$('start').disabled=busy||!s.setup?.ready||s.locked||s.ownedRunning;if(!s.ownedRunning&&s.setup?.error)$('notice').textContent='无法启动：'+s.setup.error+'，请打开采集池配置。';else if(s.startError||s.supervisor?.reason&&['RESTART_BACKOFF','RESTART_LIMIT'].includes(s.supervisor.state))$('notice').textContent='采集启动失败：'+(s.startError??s.supervisor.reason);else if(s.lastExit?.code)$('notice').textContent='采集已退出：'+(s.lastExit.reason??s.lastExit.code);$('stop').disabled=busy||!s.ownedRunning;$('updated').textContent='本地状态更新时间 '+date(s.at)+(s.dbError?' · '+s.dbError:'');pages[tab](s)}
+function pools(s){
+ const root=clear($('pools')),l=s.live,c=s.config;
+ const a=panel(root,'采集池列表');
+ a.append(el('p',c.dynamicPools?'自动发现 · 同时最多 '+c.maxActive+' 个池':'固定池模式'));
+ const addresses=[...new Set([...c.pools,...(l?.pools??[]).map(x=>x.pool)])];
+ table(a,['Pool 地址','状态','Bin 快照','原始交易','最新快照'],addresses.map(pool=>{
+  const b=l?.snapshots.find(x=>x.pool===pool),t=l?.transactions.find(x=>x.pool===pool);
+  const status=c.dynamicPools?(l?.poolIntervals??[]).some(x=>x.pool===pool&&x.exit_ms==null)?'在采':(l?.pools??[]).some(x=>x.pool===pool)?'已退出':'待启动':(l?.pools??[]).some(x=>x.pool===pool)?'已初始化':'待启动';
+  return [pool,status,b?.n,t?.n,date(b?.lastMs)]
+ }));
+}
+const pages={overview,pools,settings,quality,quota,exports:exportsView};
+function render(s){$('status').textContent=s.heartbeatStale?'心跳过期':s.runtime?.state??(s.ownedRunning?'启动中':'未启动');$('start').disabled=busy||!s.setup?.ready||s.locked||s.ownedRunning;if(!s.ownedRunning&&s.setup?.error)$('notice').textContent='无法启动：'+s.setup.error+'，请打开配置。';else if(s.startError||s.supervisor?.reason&&['RESTART_BACKOFF','RESTART_LIMIT'].includes(s.supervisor.state))$('notice').textContent='采集启动失败：'+(s.startError??s.supervisor.reason);else if(s.lastExit?.code)$('notice').textContent='采集已退出：'+(s.lastExit.reason??s.lastExit.code);$('setup-link').hidden=!!s.setup?.ready;$('stop').disabled=busy||!s.ownedRunning;$('updated').textContent='本地状态更新时间 '+date(s.at)+(s.dbError?' · '+s.dbError:'');pages[tab](s)}
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('STATE_FAILED');state=await r.json();render(state)}catch{$('notice').textContent='无法连接本地采集管理服务'}}
 async function action(path,body){if(busy||!state)return;busy=true;render(state);try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Collector-Token':state.token},body:JSON.stringify(body)}),v=await r.json();if(!r.ok)throw Error(v.error);$('notice').textContent=v.status??'配置已保存';if(path==='/api/settings'){dirty=false;$('rpc-url').value=''}}catch(e){$('notice').textContent=e.message}finally{busy=false;await refresh()}}
-document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{tab=b.dataset.tab;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('selected',x===b));for(const k of Object.keys(titles))$(k).hidden=k!==tab;$('heading').textContent=titles[tab];if(state)render(state)}));
+function navigate(next,{push=false}={}){
+ tab=Object.hasOwn(titles,next)?next:'overview';
+ if(push)history.pushState(null,'',tab==='settings'?'/settings':'/'+(tab==='overview'?'':'#'+tab));
+ document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('selected',x.dataset.tab===tab));
+ for(const k of Object.keys(titles))$(k).hidden=k!==tab;
+ $('heading').textContent=titles[tab];if(state)render(state);
+}
+const initialTab=()=>location.pathname==='/settings'?'settings':location.hash.slice(1)||'overview';
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.tab,{push:true})));
+$('setup-link').addEventListener('click',e=>{e.preventDefault();navigate('settings',{push:true})});
+window.addEventListener('popstate',()=>navigate(initialTab()));
+navigate(initialTab());
 for(const id of [...identityFields,...editableFields])$(id).addEventListener('input',()=>{dirty=true});
 $('save').onclick=()=>{
  try{

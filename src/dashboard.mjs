@@ -26,7 +26,7 @@ function startCollector(){
  running.once('error',()=>{if(child===running)child=null;lastExit={code:1,reason:'SPAWN_FAILED'}});
  running.once('exit',(code,signal)=>{if(child===running)child=null;lastExit={code,signal}});
 }
-const staticFiles={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+const staticFiles={'/':['index.html','text/html; charset=utf-8'],'/settings':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 function json(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body))}
 async function payload(req){
  assert(req.headers['content-type']==='application/json','JSON_REQUIRED');
