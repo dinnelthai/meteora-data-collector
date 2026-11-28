@@ -60,6 +60,9 @@ function verifiedDriveRevisions(c,fullHash=false){
  const archiveRoot=join(studyRoot(c.db),'archive');
  const out=[];
  for(const entry of catalog.revisions){
+  if(typeof entry?.pool!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(entry.pool))continue;
+  if(typeof entry?.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(entry.day))continue;
+  if(typeof entry?.revision!=='string'||!/^revision-[a-f0-9]{64}$/.test(entry.revision))continue;
   const localRev=join(archiveRoot,entry.pool,entry.day,entry.revision);
   const driveRev=join(studyDir,entry.pool,entry.day,entry.revision);
   if(!existsSync(localRev)||!existsSync(join(driveRev,'manifest.json')))continue;
@@ -67,6 +70,7 @@ function verifiedDriveRevisions(c,fullHash=false){
   let ok=true;
   if(fullHash&&fileSha256(join(driveRev,'manifest.json'))!==entry.manifestSha256)ok=false;
   for(const f of entry.files){
+   if(typeof f?.path!=='string'||!/^[a-z_]+\.parquet$/.test(f.path)){ok=false;break}
    const dp=join(driveRev,f.path);
    if(!existsSync(dp)||fileSize(dp)!==f.bytes){ok=false;break}
    if(fullHash&&fileSha256(dp)!==f.sha256){ok=false;break}

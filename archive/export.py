@@ -130,7 +130,7 @@ def archive_token(db,pool,day,lo,hi,s):
             "generation":generation[0] if generation else 0,"nullGeneration":null_generation[0] if null_generation else 0,
             "state":{k:v for k,v in s.items() if k!="watermark"}}
 
-def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None):
+def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None,pruned=None):
     lo=day_ms(day);hi=lo+DAY
     if final_end is not None:
         require(lo<final_end,"DAY_OUTSIDE_STUDY")
@@ -159,6 +159,9 @@ def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None):
                 if current is not None:cache[key]={"token":token,"watermark":s["watermark"],"revision":name,"verifiedMs":now_ms(),"stamps":current}
         # Watermark progress alone must not generate another copy of unchanged daily data.
         fingerprint=source_fingerprint(db,pool,day,lo,hi,s)
+        rev_name="revision-"+fingerprint
+        if pruned and f"{pool}/{day}/{rev_name}" in pruned:
+            return {"status":"UNCHANGED","pool":pool,"day":day,"revision":rev_name,"verification":"PRUNED_IN_DRIVE"}
         for existing in target.glob("revision-*"):
             manifest=existing/"manifest.json"
             if not manifest.is_file():continue
@@ -261,13 +264,18 @@ def main():
         dynamic=db.execute("SELECT v FROM meta WHERE k='dynamicPools'").fetchone()
         require(bool(dynamic)==bool(c.get('dynamicPools',False)),'DYNAMIC_SCOPE')
         partitions=dynamic_partitions(db,int(start[0]),min(end_ms,int(now.timestamp()*1000))) if dynamic else None
+        pruned_path=path.with_name(path.name+".pruned-archives.json")
+        pruned=set()
+        if not a.output and pruned_path.is_file():
+            try:pruned=set(json.loads(pruned_path.read_text()).get("pruned",[]))
+            except Exception:pruned=set()
         results=[]
         for d in days:
             require(eligible(d),"DAY_OUTSIDE_STUDY")
             pools=sorted(p for p,day in partitions if day==d.isoformat()) if dynamic else c["pools"]
             for pool in pools:
                 if db.execute("SELECT 1 FROM pool_state WHERE pool=?",(pool,)).fetchone():
-                    results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3),end_ms if a.final else None,cache))
+                    results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3),end_ms if a.final else None,cache,pruned))
         if cache is not None:save_cache(cache_path,scope,cache)
         print(json.dumps({"status":"OK","final":a.final,"endsMs":end_ms,"results":results,"cachedPartitions":sum(r["verification"]=="CACHED_METADATA" for r in results)}))
     finally:db.close()
