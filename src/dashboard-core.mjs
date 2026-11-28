@@ -4,7 +4,7 @@ import {join,dirname} from 'node:path';
 import {config,assert} from './core.mjs';
 import {readStatus,atomicJson,reportDir} from './runtime.mjs';
 export function loadConfig(path){return JSON.parse(readFileSync(existsSync(path)?path:'config.example.json','utf8'))}
-export function publicConfig(c){const {pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,driveSyncEnabled,db,dynamicPools}=c;return {dynamicPools,pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,driveSyncEnabled,db}}
+export function publicConfig(c){const {pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,archivePython,driveSyncEnabled,driveRoot,db,dynamicPools,discovery,costs}=c;return {dynamicPools,pools,provider,transactionMode,snapshotSeconds,transactionSeconds,indexSeconds,runDays,quotaDaily,quotaTotal,archiveEnabled,archivePython,driveSyncEnabled,driveRoot,db,maxActive:discovery?.maxActive??5,costs}}
 export function locked(c){return existsSync(c.db+'.collector.lock')||existsSync(c.db+'.supervisor.lock')}
 export function savePools(path,pools){
  const c=loadConfig(path);

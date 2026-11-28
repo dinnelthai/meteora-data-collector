@@ -60,7 +60,7 @@
 
 本项目只生产数据：不执行交易、LP 操作，不管理钱包，不做 AI 预测、策略优化或回测，不建设复杂运维系统。业务完整度第一，优先确保数据准确性、覆盖率、研究可用性和真实环境联调；不因非核心功能扩大工程范围。原始证据保留本机，Google Drive 仅同步批准的研究副本。
 
-## 当前版本（0.10.2）
+## 当前版本（0.11.0）
 
 - 支持固定池、混合及全自动动态池模式；最多同时采集 5 个池，建议动态模式先 2 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -69,31 +69,19 @@
 - SQLite WAL 持久化；请求前扣减预算，跨重启保留额度，单进程锁，RPC 串行限速，每条采集 lane 独立运行。
 - JSON 验收日志：每日快照数、Bin 行数、数组覆盖、交易数量、RPC 方法费用、失败分类与近期日志。不含 RPC URL、密钥和原始交易。
 
-## 启动
+## 启动（统一入口）
 
-Node.js >=22.13。配置文件不提交 Git，仓库公开，不要将真实 API key 放在任何已跟踪文件中。
+Node.js >=22.13，进入项目目录后只需：
 
-```bash
-git clone https://github.com/dinnelthai/meteora-data-collector.git
-cd meteora-data-collector
-npm install --ignore-scripts
-cp config.example.json config.json
-cp .env.example .env
-npm test
-```
+    npm start
 
-编辑 config.json，固定模式填写 pool 地址（pools 数组）；动态模式使用新的研究数据库并设置 dynamicPools=true，可将 pools 留空进行全自动发现，详见文末动态采集说明。在 .env 中填 SOLANA_RPC_URL。默认 provider=alchemy，额度费用是保守配置示例，必须与账户实际计费核对；切换 ZAN 时重新配置每方法费用与已批准预算并使用新的 DB。免费额度并非保证，建议预留其他项目消耗。日限额按 UTC，累计限额不会因重启或月度变化重置。
+首次自动安装缺失的 Node 依赖并初始化 config.json，默认动态发现活跃 DLMM 池（同时上限初始为2，可在网页配置1–5，不是算法写死）。管理台默认 http://127.0.0.1:8791，可用 DASHBOARD_PORT 改端口。缺少 RPC 时只打开管理台，请在“采集池”填写 RPC、供应商、预算和成本、池数、归档/Drive 配置，保存后点击启动。已有有效配置与 RPC 时统一入口自动启动采集（会消耗配置的 RPC 预算）。旧的空固定池配置仅在不存在数据库和运行锁时自动迁移为动态模式；已有研究不改变身份。停止后再修改配置，已有数据库的池数、供应商、成本和采集模式锁定。
 
-```bash
-npm start
-npm run report
-```
-
-macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运行报告。崩溃后重启前确认旧进程完全退出，再手动删除 data/collector.sqlite.collector.lock（不要删除 SQLite WAL）。不自动创建新研究周期。原始数据存本机，不上传第三方。
+RPC URL 仅保存在本机 .env（不回显）；默认计费仅为估算，请核对实际账户。Drive 需要已挂载目录、明确 opt-in 标记与 Python 归档依赖；详见数据仓库契约。单独启动采集可用 npm run collect；只启动管理台可用 npm run dashboard；不要同时启动多个采集进程。macOS 可用 caffeinate -i npm start 防休眠。Ctrl+C 停止统一入口及其子进程。旧管理台占用端口时先退出旧进程，不自动终止其他应用。
 
 ## 长期无人值守运行
 
-推荐本机使用 `caffeinate -i npm run supervise`（macOS）或 `npm run supervise`。前台监督进程自动重启异常退出的子进程，指数退避（最多5分钟），连续10次快速失败停止；Ctrl+C 停止整个服务。不要同时运行 npm start。监督进程只清理由自己启动且已退出的子进程的锁，直接运行/监督进程本身被强制杀死后的残留锁仍需人工核实。
+推荐本机使用 `caffeinate -i npm run supervise`（macOS）或 `npm run supervise`。前台监督进程自动重启异常退出的子进程，指数退避（最多5分钟），连续10次快速失败停止；Ctrl+C 停止整个服务。不要同时运行 npm start 或 npm run collect。监督进程只清理由自己启动且已退出的子进程的锁，直接运行/监督进程本身被强制杀死后的残留锁仍需人工核实。
 
 每日额度耗尽暂停付费 RPC 至下一个 UTC 日期（泰国时间07:00），免费索引及本地解码继续；累计额度耗尽或可用磁盘低于 minFreeBytes（默认2 GiB）停止服务，不自动追加额度。研究结束时间首次写入数据库，不因重启而顺延。每次请求仍先扣估算费用，实际账单需核对。失败 lane 指数退避；无自动供应商切换。
 
@@ -150,7 +138,7 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 ## 本地 Web 管理台
 
-运行 `npm run dashboard`，访问 http://127.0.0.1:8790（可用 DASHBOARD_PORT 修改）。五个页面：总览、采集池、数据质量、RPC 额度、日志与导出。允许在新数据库前配置池地址，其他参数和 RPC URL 仍在 config.json / .env 中配置。启动按钮需确认，会启动 supervisor；停止只管理该 Dashboard 自己启动的进程。已有终端进程可查看，不能从此处停止。不要同时启动两个进程。退出 Dashboard 会请求其子进程停止；macOS 可用 caffeinate -i npm run dashboard。
+运行 `npm run dashboard`，访问 http://127.0.0.1:8791（可用 DASHBOARD_PORT 修改）。五个页面：总览、采集池、数据质量、RPC 额度、日志与导出。支持网页配置池模式、池数、RPC、预算、归档和 Drive；研究身份在数据库建立后锁定。启动按钮需确认，会启动 supervisor；停止只管理该 Dashboard 自己启动的进程。已有终端进程可查看，不能从此处停止。不要同时启动两个进程。退出 Dashboard 会请求其子进程停止；macOS 可用 caffeinate -i npm run dashboard。
 
 状态每10秒刷新，数据质量使用每小时的报告，明确显示报告时间，不填充模拟数据。只监听 loopback，固定 Host、同源写请求及随机 action token；不提供远程部署或多用户认证。真实运行/UI 浏览器验收仍待完成。
 
@@ -184,4 +172,4 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 
 ## 动态采集模式（D03/D04）
 
-新研究数据库设置 dynamicPools=true，pools 为固定池列表（可为空），discovery.maxActive 为并发上限。启动命令不变；自动每5分钟发现候选、增加或替换，所有池共享本研究 RPC limiter、额度和 SQLite。原 fixed 模式默认不变，不能原地转换固定研究。动态选池配置在研究开始后锁定。替换先停止旧池新增任务并等待在途调用结束；若存在已持久化交易窗口，则复用原采集器补做一批（最多2页、配置交易上限不超过100；批量 API 页大小仍为100），不打开新窗口。未完成则恢复旧池并延迟替换；退出前离线清理解码积压。发现接口整轮失败时清零连续低活跃判定。重新加入使用新 finalized anchor，保留原始记录和首次 anchor，不回补停止期间数据。实际采集区间保存在 pool_intervals；退出 watermark 不代表链上最终 slot。质量按有效区间计算，不跨空档构造市场窗口。归档只生成实际活动日（加上研究范围内已提交交易的 UTC 日期）；Drive catalog 使用稳定研究 ID 并追加已采池及区间。动态 mode 仍需真实接口及本机联调，默认关闭；启用前按预算先设 maxActive=2。研究结束后不再请求 RPC，关闭活动区间并离线收尾。固定模式路径与 catalog 不变。
+新研究数据库设置 dynamicPools=true，pools 为固定池列表（可为空），discovery.maxActive 为并发上限。启动命令不变；自动每5分钟发现候选、增加或替换，所有池共享本研究 RPC limiter、额度和 SQLite。原 fixed 模式默认不变，不能原地转换固定研究。动态选池配置在研究开始后锁定。替换先停止旧池新增任务并等待在途调用结束；若存在已持久化交易窗口，则复用原采集器补做一批（最多2页、配置交易上限不超过100；批量 API 页大小仍为100），不打开新窗口。未完成则恢复旧池并延迟替换；退出前离线清理解码积压。发现接口整轮失败时清零连续低活跃判定。重新加入使用新 finalized anchor，保留原始记录和首次 anchor，不回补停止期间数据。实际采集区间保存在 pool_intervals；退出 watermark 不代表链上最终 slot。质量按有效区间计算，不跨空档构造市场窗口。归档只生成实际活动日（加上研究范围内已提交交易的 UTC 日期）；Drive catalog 使用稳定研究 ID 并追加已采池及区间。动态 mode 仍需真实接口及本机联调；新配置默认开启，初始 maxActive=2，可按预算调整。研究结束后不再请求 RPC，关闭活动区间并离线收尾。固定模式路径与 catalog 不变。

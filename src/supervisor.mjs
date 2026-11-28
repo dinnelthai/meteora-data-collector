@@ -19,8 +19,9 @@ try{
  assert(!existsSync(workerLock),'WORKER_LOCK_PRESENT');
  while(!stopping){
   const started=Date.now();let result=null,watchdog=false;
-  child=spawn(process.execPath,['--env-file-if-exists=.env',mainScript,cfg],{stdio:'inherit',env:{...process.env,COLLECTOR_RUN_OWNER:owner}});
-  const pid=child.pid;
+  child=spawn(process.execPath,['--env-file-if-exists=.env',mainScript,cfg],{stdio:['inherit','inherit','pipe'],env:{...process.env,COLLECTOR_RUN_OWNER:owner}});
+  const pid=child.pid;let lastReason=null,stderrLine='';
+  child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>{process.stderr.write(chunk);stderrLine+=chunk;const lines=stderrLine.split('\n');stderrLine=lines.pop().slice(-256);for(const line of lines){const v=line.trim();if(/^[A-Z][A-Z0-9_]{1,100}$/.test(v))lastReason=v}});
   child.once('error',()=>{result={code:1,signal:null}});
   child.once('exit',(code,signal)=>{result={code,signal}});
   update('RUNNING',{workerPid:pid??null});
@@ -35,8 +36,8 @@ try{
   releaseExitedChild(workerLock,pid,owner);child=null;killAt=0;
   if(stopping||(!watchdog&&[0,20,21].includes(result.code))){update('STOPPED',{exitCode:result.code,signal:result.signal});break}
   if(Date.now()-started>=600000)failures=0;
-  failures++;update('RESTART_BACKOFF',{exitCode:result.code,signal:result.signal});
-  if(failures>=10){update('RESTART_LIMIT');process.exitCode=1;break}
+  failures++;update('RESTART_BACKOFF',{exitCode:result.code,signal:result.signal,reason:lastReason});
+  if(failures>=10){update('RESTART_LIMIT',{reason:lastReason});process.exitCode=1;break}
   const until=Date.now()+retryDelay(failures);
   while(!stopping&&Date.now()<until)await pause(1000);
   if(stopping)update('STOPPED',{reason:'SIGNAL_DURING_BACKOFF'});

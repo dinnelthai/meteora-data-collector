@@ -28,7 +28,7 @@
   "driveSyncEnabled": false,
   "driveRoot": "",
   "discovery": {
-    "maxActive": 5,
+    "maxActive": 2,
     "minTvl": 20000,
     "minVolume24h": 100000,
     "minVolume1h": 10000,
@@ -37,5 +37,5 @@
     "intervalSeconds": 300,
     "coldChecks": 3
   },
-  "dynamicPools": false
+  "dynamicPools": true
 }
