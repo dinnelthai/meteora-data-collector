@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {log,reason} from './core.mjs';
 function job(db,c,configPath,script,lane,options={}){
  return new Promise(resolve=>{
-  const child=spawn(c.archivePython,[script,'--config',configPath,...(options.final?['--final']:[])],{stdio:['ignore','pipe','ignore']});
+  const child=spawn(c.archivePython,[script,'--config',configPath,...(options.final?['--final']:['--incremental'])],{stdio:['ignore','pipe','ignore']});
   let ended=false,output='',abortReason=null,killAt=0;
   const start=Date.now(),maxMs=options.timeoutMs??1200000;
   child.stdout.on('data',b=>{if(output.length<1024*1024)output+=b.toString().slice(0,1024*1024-output.length)});
@@ -15,9 +15,10 @@ function job(db,c,configPath,script,lane,options={}){
   const finish=(code)=>{
    if(ended)return;ended=true;clearInterval(timer);
    let payload=null;try{payload=JSON.parse(output)}catch{}
-   const ok=code===0&&!abortReason&&(lane==='archive'?payload?.status==='OK':payload?.status==='LOCAL_COPY_VERIFIED');
+   const ok=code===0&&!abortReason&&(lane==='archive'?payload?.status==='OK':(payload?.status==='LOCAL_COPY_VERIFIED'||!options.final&&payload?.status==='LOCAL_COPY_CACHED'));
    let detail={reason:ok?'PROCESS_FINISHED':abortReason??(/^[A-Z_]+$/.test(payload?.reason??'')?payload.reason:'PROCESS_FAILED')};
-   if(ok&&lane==='drive-sync')detail={...detail,study:payload.study,revisions:payload.revisions,catalog:payload.catalog,catalogRevisions:payload.catalogRevisions,cloudUploadVerified:false};
+   if(ok&&lane==='drive-sync')detail={...detail,study:payload.study,revisions:payload.revisions,catalog:payload.catalog,catalogRevisions:payload.catalogRevisions,cachedRevisions:payload.cachedRevisions,fullHashAudit:payload.fullHashAudit,cloudUploadVerified:false};
+   if(ok&&lane==='archive')detail={...detail,cachedPartitions:payload.cachedPartitions??0,partitions:payload.results?.length??0};
    try{log(db,null,lane,ok?'OK':'FAILED',detail)}catch{}
    resolve({ok,reason:detail.reason,payload:ok?payload:null});
   };

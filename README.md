@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.5）
+## 当前版本（0.9.6）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -79,6 +79,10 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 目录 data/archive/<pool>/<UTC day>/revision-<fingerprint>/，每版包含 bin_snapshots、pool_snapshots、swaps、liquidity_events、transactions、indexed 六张 Zstd Parquet 表与 manifest.json。原始链上整数以字符串保存；每行保留 SQLite 原始 gzip 证据 SHA256。未解码、部分解码、空日都明确记录；blockTime 缺失交易不能归入 UTC 日，计数在 sourceState.nullBlockTime。快照按本地接收 UTC，交易按链上 blockTime UTC。内容指纹 v3 对每日选定的源记录、实际压缩 blob 哈希、解码报告、事件状态及 Arrow schema 计算 SHA256，记录数不变的修正也生成新修订。单纯 watermark 前进且实际归档内容不变不生成副本。旧版归档保留；晚到交易/解码完成可生成新修订，不覆盖旧版；同一版本文件完整性校验后跳过。保留 SQLite，暂不清理原始证据；Parquet 是额外研究副本，不会立即释放原数据库空间。归档读取同一 SQLite 只读事务，长时间归档可能增加 WAL 空间。日常归档仅导出研究范围内完整已结束的 UTC 日；研究结束时 --final 自动归档最后一个不完整 UTC 日，按截止时间裁剪。
 
 数据集不预设 train/validation/test；字段与研究项目相近但不是其旧版 manifest/schema 的直接替代，后续需要 reader/转换适配。不要把多个 revision 合并成重复样本。当前仅合成测试，真实磁盘及吞吐未测。
+
+## 增量归档与同步（P09）
+
+自动每小时任务使用 --incremental：SQLite 触发器按 Pool / UTC 日记录快照、索引、交易和解码变动（含更新、删除和离线重解码），结合已提交交易统计与 watermark 检查决定重算内容指纹。无变化且文件 size/inode/mtime/ctime 等元数据一致时，24小时内复用此前完整校验结果；缓存失效、缺失或版本变化退回全量。Drive 同样复用已经发布且源/目标元数据未变的 revision 校验记录，新的 revision 仍执行完整校验。输出 CACHED_METADATA / LOCAL_COPY_CACHED 明确区分缓存和全量校验。缓存只在本地数据库旁，不进入 Drive。每次命中不会延长验证 TTL。手动默认全量，--final 强制全量。缓存不能检测保持元数据不变的底层损坏，不能作为云端验收；真实吞吐和速度收益尚需24h实测。
 
 ## 数据覆盖与市场状态（M14）
 

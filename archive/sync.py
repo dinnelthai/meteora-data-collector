@@ -13,7 +13,8 @@ from contextlib import contextmanager
 from uuid import uuid4
 from pathlib import Path
 import pyarrow.parquet as pq
-from export import SCHEMAS, file_sha, require, canonical, day_ms, DAY
+from export import SCHEMAS, file_sha, require, canonical, day_ms, DAY, sha
+from cache import load_cache,save_cache,fresh,stamps,now_ms
 
 POOL=re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
 HEX=re.compile(r"[a-f0-9]{64}")
@@ -137,7 +138,7 @@ def study(db):
     ms=int(start[0])
     name="study-"+str(ms)+"-"+hashlib.sha256(canonical(pools).encode()).hexdigest()[:16]
     return ms,pools,name
-def run(c,final=False):
+def run(c,final=False,incremental=False):
     require(c.get("driveSyncEnabled") is True,"DRIVE_SYNC_NOT_ENABLED")
     dest=Path(c["driveRoot"]).expanduser()
     require(dest.is_absolute(),"DRIVE_ROOT_ABSOLUTE")
@@ -146,8 +147,8 @@ def run(c,final=False):
     dbpath=Path(c["db"]).resolve()
     src=dbpath.parent/"archive"
     require(not dest.resolve().is_relative_to(dbpath.parent.resolve()) and not dbpath.parent.resolve().is_relative_to(dest.resolve()),"DRIVE_SOURCE_OVERLAP")
-    with study_lock(dbpath):return sync_study(c,dbpath,src,dest,final)
-def sync_study(c,dbpath,src,dest,final=False):
+    with study_lock(dbpath):return sync_study(c,dbpath,src,dest,final,incremental and not final)
+def sync_study(c,dbpath,src,dest,final=False,incremental=False):
     db=sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True)
     try:
         ms,pools,name=study(db)
@@ -158,12 +159,18 @@ def sync_study(c,dbpath,src,dest,final=False):
     require(set(pools)==set(c["pools"]),"POOL_SCOPE_MISMATCH")
     study_dir=child_dir(child_dir(dest,'datasets'),name)
     entries=[]
-    published=set()
+    published=set();old_entries={}
+    cache_path=dbpath.with_name(dbpath.name+".sync-cache.json")
+    scope={"study":name,"src":str(src.resolve()),"dest":str(dest.resolve()),"schemas":{k:sha(v.serialize().to_pybytes()) for k,v in SCHEMAS.items()}}
+    cache=load_cache(cache_path,scope) if incremental else {}
+    next_cache={};cached_count=0
+    names=["manifest.json"]+[k+".parquet" for k in SCHEMAS]
     catalog_path=study_dir/"catalog.json"
     if catalog_path.exists() or catalog_path.is_symlink():
         old=json.loads(safe_file(catalog_path).read_text())
         require(old.get("study")==name and old.get("kind")=="FORWARD_DATASET_CATALOG","CATALOG_SCOPE")
         published={(x["pool"],x["day"],x["revision"]) for x in old["revisions"]}
+        old_entries={(x["pool"],x["day"],x["revision"]):x for x in old["revisions"]}
     first=dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).date()
     counts={"COPIED_LOCAL":0,"UNCHANGED":0}
     if src.exists():
@@ -188,17 +195,31 @@ def sync_study(c,dbpath,src,dest,final=False):
                         if not (m.get("fromMs")==day_ms(day.name) and m.get("untilMs")==end_ms and m.get("partialUtcDay") is True):
                             require((pool,day.name,rev.name) not in published,"PUBLISHED_OUTSIDE_STUDY")
                             continue
-                    result=sync_revision(rev,study_dir,pool,day.name,anchor,(pool,day.name,rev.name) in published)
+                    key=(pool,day.name,rev.name);cache_key="/".join(key)
+                    dst=study_dir/pool/day.name/rev.name
+                    prior=cache.get(cache_key,{})
+                    if not isinstance(prior,dict):prior={}
+                    src_stamp=stamps(rev,names) if incremental else None
+                    dst_stamp=stamps(dst,names) if incremental else None
+                    if incremental and key in published and fresh(prior) and src_stamp is not None and dst_stamp is not None and prior.get("source")==src_stamp and prior.get("dest")==dst_stamp and prior.get("entry")==old_entries[key]:
+                        entries.append(old_entries[key]);next_cache[cache_key]=prior
+                        counts["UNCHANGED"]+=1;cached_count+=1;continue
+                    result=sync_revision(rev,study_dir,pool,day.name,anchor,key in published)
                     counts[result]+=1
-                    entries.append(catalog_entry(study_dir/pool/day/rev.name,pool,day.name,anchor))
+                    entry=catalog_entry(dst,pool,day.name,anchor);entries.append(entry)
+                    if incremental:
+                        src_stamp=stamps(rev,names);dst_stamp=stamps(dst,names)
+                        if src_stamp is not None and dst_stamp is not None:
+                            next_cache[cache_key]={"verifiedMs":now_ms(),"source":src_stamp,"dest":dst_stamp,"entry":entry}
     catalog=publish_catalog(study_dir,name,ms,pools,entries)
-    return {"status":"LOCAL_COPY_VERIFIED","study":name,"revisions":counts,
+    if incremental:save_cache(cache_path,scope,next_cache)
+    return {"status":"LOCAL_COPY_VERIFIED" if not cached_count else "LOCAL_COPY_CACHED","study":name,"revisions":counts,"cachedRevisions":cached_count,"fullHashAudit":cached_count==0,
             "catalog":f"datasets/{name}/catalog.json","catalogRevisions":len(catalog["revisions"]),
             "verifiedRevisions":[{k:e[k] for k in ("pool","day","revision","manifestSha256")} for e in entries] if final else [],
             "cloudUploadVerified":False}
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--config",default="config.json");p.add_argument("--final",action="store_true");a=p.parse_args()
-    try:print(json.dumps(run(json.loads(Path(a.config).read_text()),a.final)))
+    p=argparse.ArgumentParser();p.add_argument("--config",default="config.json");p.add_argument("--final",action="store_true");p.add_argument("--incremental",action="store_true");a=p.parse_args()
+    try:print(json.dumps(run(json.loads(Path(a.config).read_text()),a.final,a.incremental)))
     except Exception as e:
         # No paths, credentials or external error payloads in automated logs.
         print(json.dumps({"status":"FAILED","reason":str(e) if re.fullmatch(r"[A-Z_]+",str(e)) else "SYNC_FAILED"}))

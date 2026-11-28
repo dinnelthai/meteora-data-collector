@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections import Counter
+from cache import load_cache,save_cache,fresh,stamps,now_ms
 from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -104,7 +105,16 @@ def source_fingerprint(db,pool,day,lo,hi,s):
     for r in db.execute("SELECT observed_ms,raw,sha FROM indexed WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms",(pool,lo,hi)):
         feed([r["observed_ms"],blob(r["raw"],r["sha"])])
     return h.hexdigest()
-def export_day(db,root,pool,day,min_free=0,final_end=None):
+def archive_token(db,pool,day,lo,hi,s):
+    # Counts/max/decoded and nullBlockTime account for watermark advancement; generations
+    # catch equal-count changes. A watermark regression invalidates separately.
+    generation=db.execute("SELECT generation FROM archive_generations WHERE pool=? AND day=?",(pool,day)).fetchone()
+    null_generation=db.execute("SELECT generation FROM archive_generations WHERE pool=? AND day='*'",(pool,)).fetchone()
+    return {"version":FINGERPRINT_VERSION,"fromMs":lo,"untilMs":hi,
+            "generation":generation[0] if generation else 0,"nullGeneration":null_generation[0] if null_generation else 0,
+            "state":{k:v for k,v in s.items() if k!="watermark"}}
+
+def export_day(db,root,pool,day,min_free=0,final_end=None,cache=None):
     lo=day_ms(day);hi=lo+DAY
     if final_end is not None:
         require(lo<final_end,"DAY_OUTSIDE_STUDY")
@@ -116,6 +126,21 @@ def export_day(db,root,pool,day,min_free=0,final_end=None):
     stage=None
     try:
         s=state(db,pool,lo,hi)
+        token=archive_token(db,pool,day,lo,hi,s) if cache is not None else None
+        key=pool+"/"+day;names=["manifest.json"]+[k+".parquet" for k in SCHEMAS]
+        prior=cache.get(key,{}) if cache is not None else {}
+        if not isinstance(prior,dict):prior={}
+        revision=prior.get("revision","")
+        if (cache is not None and fresh(prior) and prior.get("token")==token
+            and isinstance(prior.get("watermark"),int) and prior["watermark"]<=s["watermark"]
+            and isinstance(revision,str) and __import__("re").fullmatch(r"revision-[a-f0-9]{64}",revision)):
+            current=stamps(target/revision,names)
+            if current is not None and prior.get("stamps")==current:
+                return {"status":"UNCHANGED","pool":pool,"day":day,"revision":revision,"verification":"CACHED_METADATA"}
+        def remember(name):
+            if cache is not None:
+                current=stamps(target/name,names)
+                if current is not None:cache[key]={"token":token,"watermark":s["watermark"],"revision":name,"verifiedMs":now_ms(),"stamps":current}
         # Watermark progress alone must not generate another copy of unchanged daily data.
         fingerprint=source_fingerprint(db,pool,day,lo,hi,s)
         for existing in target.glob("revision-*"):
@@ -126,7 +151,8 @@ def export_day(db,root,pool,day,min_free=0,final_end=None):
                 require(existing.name=="revision-"+fingerprint and m.get("fingerprintVersion")==FINGERPRINT_VERSION and m.get("pool")==pool and m.get("day")==day,"EXISTING_ARCHIVE_SCOPE")
                 require(len(m["files"])==len(SCHEMAS) and {x["kind"] for x in m["files"]}==set(SCHEMAS),"EXISTING_ARCHIVE_SCHEMA")
                 require(all(x["path"]==x["kind"]+".parquet" and (existing/x["path"]).is_file() and file_sha(existing/x["path"])==x["sha256"] for x in m["files"]),"EXISTING_ARCHIVE_HASH")
-                return {"status":"UNCHANGED","pool":pool,"day":day,"revision":existing.name}
+                remember(existing.name)
+                return {"status":"UNCHANGED","pool":pool,"day":day,"revision":existing.name,"verification":"FULL_HASH"}
         require(shutil.disk_usage(target).free>=min_free,"DISK_LOW")
         stage=Path(tempfile.mkdtemp(prefix=".stage-",dir=target));w=Writer(stage);quality=Counter()
         for r in db.execute("SELECT * FROM snapshots WHERE pool=? AND observed_ms>=? AND observed_ms<? ORDER BY observed_ms,slot",(pool,lo,hi)):
@@ -183,13 +209,14 @@ def export_day(db,root,pool,day,min_free=0,final_end=None):
         name="revision-"+fingerprint
         require(not (target/name).exists(),"REVISION_CONFLICT")
         os.rename(stage,target/name);stage=None
-        return {"status":"EXPORTED","pool":pool,"day":day,"revision":name,"counts":dict(w.counts)}
+        remember(name)
+        return {"status":"EXPORTED","pool":pool,"day":day,"revision":name,"counts":dict(w.counts),"verification":"FULL_HASH"}
     finally:
         db.rollback()
         if stage:shutil.rmtree(stage,ignore_errors=True)
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--config",default="config.json");p.add_argument("--day");p.add_argument("--output");p.add_argument("--final",action="store_true")
+    p.add_argument("--config",default="config.json");p.add_argument("--day");p.add_argument("--output");p.add_argument("--final",action="store_true");p.add_argument("--incremental",action="store_true")
     a=p.parse_args();c=json.loads(Path(a.config).read_text());path=Path(c["db"]).resolve()
     root=Path(a.output) if a.output else path.parent/"archive"
     db=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=10);db.row_factory=sqlite3.Row
@@ -205,12 +232,23 @@ def main():
         if a.final:require(int(now.timestamp()*1000)>=end_ms,"STUDY_NOT_ENDED")
         eligible=lambda d:first<=d<=last and (a.final or day_ms(d.isoformat())+DAY<=min(end_ms,int(now.timestamp()*1000)))
         days=[dt.date.fromisoformat(a.day)] if a.day else [first+dt.timedelta(days=i) for i in range((last-first).days+1) if eligible(first+dt.timedelta(days=i))]
+        cache=None;scope=None;cache_path=path.with_name(path.name+".archive-cache.json")
+        if a.incremental and not a.final and not a.output and not a.day:
+            epoch=db.execute("SELECT v FROM meta WHERE k='archiveTrackingEpoch'").fetchone()
+            triggers=db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'archive_track_%'").fetchone()[0]
+            if epoch and triggers==12:
+                s=path.stat()
+                scope={"epoch":epoch[0],"device":s.st_dev,"inode":s.st_ino,"startedMs":int(start[0]),
+                       "endsMs":end_ms,"root":str(root.resolve()),"fingerprintVersion":FINGERPRINT_VERSION,
+                       "schemas":{k:sha(v.serialize().to_pybytes()) for k,v in SCHEMAS.items()}}
+                cache=load_cache(cache_path,scope)
         results=[]
         for d in days:
             require(eligible(d),"DAY_OUTSIDE_STUDY")
             for pool in c["pools"]:
                 if db.execute("SELECT 1 FROM pool_state WHERE pool=?",(pool,)).fetchone():
-                    results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3),end_ms if a.final else None))
-        print(json.dumps({"status":"OK","final":a.final,"endsMs":end_ms,"results":results}))
+                    results.append(export_day(db,root,pool,d.isoformat(),c.get("minFreeBytes",2*1024**3),end_ms if a.final else None,cache))
+        if cache is not None:save_cache(cache_path,scope,cache)
+        print(json.dumps({"status":"OK","final":a.final,"endsMs":end_ms,"results":results,"cachedPartitions":sum(r["verification"]=="CACHED_METADATA" for r in results)}))
     finally:db.close()
 if __name__=="__main__":main()

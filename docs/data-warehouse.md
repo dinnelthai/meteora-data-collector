@@ -22,7 +22,7 @@
 
 ## catalog.json
 
-每个 study 一个目录索引，含 schemaVersion、study、startedMs、pool/anchor、revision 相对路径、manifest SHA256、六表文件哈希/大小/行数、sourceState 和 quality。只发布本轮同步已验证的数据；同步全部成功后以同目录临时文件加替换方式更新索引。无变化时不重写；失败时保留上次索引，不能把它解释为当前所有文件仍然健康。源归档不得删除；如果已发布 revision 在下一次同步时消失，拒绝缩减目录索引并报告错误。数据完整性仍需独立验证；cloudUploadVerified=false 表示仅校验本地挂载，不承诺云端完成。多个设备不能同时向同一个 study 写入。
+每个 study 一个目录索引，含 schemaVersion、study、startedMs、pool/anchor、revision 相对路径、manifest SHA256、六表文件哈希/大小/行数、sourceState 和 quality。只发布完整验证过的数据（自动增量可复用24小时内且文件元数据未变的验证记录）；同步全部成功后以同目录临时文件加替换方式更新索引。无变化时不重写；失败时保留上次索引，不能把它解释为当前所有文件仍然健康。源归档不得删除；如果已发布 revision 在下一次同步时消失，拒绝缩减目录索引并报告错误。数据完整性仍需独立验证；cloudUploadVerified=false 表示仅校验本地挂载，不承诺云端完成。多个设备不能同时向同一个 study 写入。
 
 ## 启用
 
@@ -39,10 +39,14 @@
 
 ## 修订与同步恢复（v0.9.3）
 
-修订内容指纹 v2 基于实际原始/解码 blob SHA256、记录元数据、固定 schema、IDL 与指纹契约版本。不是重新解码后的逻辑语义哈希，也不能反推原始解码器版本。旧 v1 修订保留；第一次 v2 归档会生成新 revision。扫描每日源记录会增加磁盘读取量，P09 待增量优化。同步同一研究数据库由本机 flock 互斥；完整临时文件可重用，残缺临时文件重传；未发布 revision 中旧损坏文件隔离到 .quarantine，正式 manifest 最后发布。已被 catalog 引用或已存在 manifest 的 revision 不自动修复/覆盖；缺失或损坏时停止并报告。隔离副本也可能被 Drive 客户端同步，占用额外空间，不进入 catalog。macOS/Linux 支持，实际 Drive 挂载的 rename 行为待联调。
+修订内容指纹 v2 基于实际原始/解码 blob SHA256、记录元数据、固定 schema、IDL 与指纹契约版本。不是重新解码后的逻辑语义哈希，也不能反推原始解码器版本。旧 v1 修订保留；第一次 v2 归档会生成新 revision。扫描每日源记录会增加磁盘读取量，P09 已加入增量缓存。同步同一研究数据库由本机 flock 互斥；完整临时文件可重用，残缺临时文件重传；未发布 revision 中旧损坏文件隔离到 .quarantine，正式 manifest 最后发布。已被 catalog 引用或已存在 manifest 的 revision 不自动修复/覆盖；缺失或损坏时停止并报告。隔离副本也可能被 Drive 客户端同步，占用额外空间，不进入 catalog。macOS/Linux 支持，实际 Drive 挂载的 rename 行为待联调。
 
 ## 最终部分 UTC 日
 
 研究结束后 export.py --final 允许归档最后部分 UTC 日，manifest 含 fromMs、untilMs、partialUtcDay；指纹 v3 包含区间边界。sync.py --final 允许同步当日已截止部分分区，未到期不允许。日常任务不发布未截止日。最终报告标明待提交窗口、解码缺口和未验证尾部。云端完成仍需独立验证。
 
 最终收尾逐一验证预期 pool/day 分区及归档 revision，并确认已配置 Drive 的本地校验回执中包含每个最终 revision；不能仅以文件数量或进程退出码判定成功。
+
+## 自动增量校验
+
+仅小时任务启用增量模式；按日变动追踪及24小时本地缓存减少重复 hash 和读取。缓存命中不是本轮全量哈希校验，输出 cachedPartitions/cachedRevisions/fullHashAudit 可区分。手动默认及最终收尾强制全量；不改变六表和 manifest 格式。缓存不是长期数据，删除即可重建。

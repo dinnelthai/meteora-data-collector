@@ -2,7 +2,7 @@ import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {gzipSync} from 'node:zlib';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 export const assert=(v,m)=>{if(!v)throw Error(m)};
 export const utcDay=()=>new Date().toISOString().slice(0,10);
 export const pack=v=>gzipSync(Buffer.from(JSON.stringify(v)));
@@ -69,6 +69,7 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY,at INTEGER,pool TEXT,lane TEXT,status TEXT,detail TEXT);
  CREATE INDEX IF NOT EXISTS logs_time ON logs(at);
  `);
+ installArchiveTracking(db);
  return db;
 }
 export function atomic(db,fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
@@ -93,4 +94,20 @@ export function txPage(rows,upper,lower){
  let prev=Infinity;const selected=[];
  for(const r of rows){assert(typeof r.signature==='string'&&Number.isSafeInteger(r.slot)&&r.slot>=0&&r.slot<=prev,'SIGNATURE_ORDER');prev=r.slot;if(r.slot>lower&&r.slot<=upper)selected.push(r)}
  return {selected,reached:rows.some(r=>r.slot<=lower),before:rows.at(-1)?.signature??null};
+}
+
+export function installArchiveTracking(db){
+ const bump=(pool,day)=>"INSERT INTO archive_generations(pool,day,generation) SELECT "+pool+","+day+",1 WHERE "+pool+" IS NOT NULL ON CONFLICT(pool,day) DO UPDATE SET generation=generation+1;";
+ db.exec("CREATE TABLE IF NOT EXISTS archive_generations(pool TEXT NOT NULL,day TEXT NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(pool,day)); CREATE INDEX IF NOT EXISTS transactions_time ON transactions(pool,block_time,slot);");
+ const specs={
+  snapshots:r=>[r+'.pool',"coalesce(date("+r+".observed_ms/1000,'unixepoch'),'*')"],
+  indexed:r=>[r+'.pool',"coalesce(date("+r+".observed_ms/1000,'unixepoch'),'*')"],
+  transactions:r=>[r+'.pool',"coalesce(date("+r+".block_time,'unixepoch'),'*')"],
+  decoded_transactions:r=>[r+'.pool',"coalesce((SELECT date(block_time,'unixepoch') FROM transactions WHERE pool="+r+".pool AND signature="+r+".signature),'*')"]
+ };
+ for(const [table,fields] of Object.entries(specs))for(const [action,rows] of [['INSERT',['NEW']],['UPDATE',['OLD','NEW']],['DELETE',['OLD']]]){
+  const body=rows.map(r=>bump(...fields(r))).join(' ');
+  db.exec("CREATE TRIGGER IF NOT EXISTS archive_track_"+table+"_"+action.toLowerCase()+" AFTER "+action+" ON "+table+" BEGIN "+body+" END;");
+ }
+ db.prepare("INSERT OR IGNORE INTO meta VALUES('archiveTrackingEpoch',?)").run(randomUUID());
 }
