@@ -12,6 +12,7 @@ import {finalizeStudy} from './finalize.mjs';
 import {archiveJob} from './archive-lane.mjs';
 import {discoveryConfig} from './pool-discovery.mjs';
 import {rotatePools,finishIntervals} from './pool-rotation.mjs';
+import {fallbackEndpoints} from './setup.mjs';
 const configPath=process.argv[2]??'config.json';
 const c=config(JSON.parse(readFileSync(configPath,'utf8')));
 if(c.dynamicPools)discoveryConfig(c);
@@ -19,6 +20,7 @@ mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
 let cancelled=false;
 let fd,db,runConfigPath,stop=false,stopReason='REQUESTED',ends=Infinity,rpcPausedUntil=0,heartbeatAt=0;
+let activeRpcProvider={id:'primary',provider:c.provider};
 const owner=process.env.COLLECTOR_RUN_OWNER??'direct',health={};
 function stopNow(r){stop=true;stopReason=r}
 function signal(){cancelled=true;stopNow('SIGNAL')}
@@ -32,7 +34,7 @@ function handle(r){
  return 0;
 }
 function status(state){
- const at=Date.now(),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:freeBytes(c.db),lanes:health};
+ const at=Date.now(),s={schemaVersion:1,pid:process.pid,at,state,reason:stop?stopReason:null,endsMs:Number.isFinite(ends)?ends:null,rpcPausedUntil,freeBytes:freeBytes(c.db),activeRpcProvider,lanes:health};
  atomicJson(statusPath,s);
  if(db)db.prepare("INSERT INTO meta VALUES('runtime',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(s));
  heartbeatAt=at;
@@ -63,11 +65,12 @@ try{
  if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
  recordBudget(db,c);
  // Snapshot the validated operational settings so editing config.json during a run cannot redirect archive/sync.
- runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot','dynamicPools','discovery'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
+ runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot','dynamicPools','discovery','fallbackProviders'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
  if(Date.now()>=ends)stopNow('STUDY_PERIOD_ENDED');
  status(stop?'FINALIZING':'STARTING');
  if(!stop)assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
- const rpc=stop?null:rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard);
+ const fallbacks=stop?[]:fallbackEndpoints(c);
+ const rpc=stop?null:rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard,{fallbacks,onActiveProvider:p=>{activeRpcProvider=p}});
  const observationGuard=()=>assert(!stop&&Date.now()<ends,'STOP_REQUESTED');
  async function maintenance(){
   let nextReport=0,nextArchive=0,archiveTask=null,reportTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;

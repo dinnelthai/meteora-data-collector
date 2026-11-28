@@ -14,29 +14,48 @@ export function initConfig(path,example='config.example.json'){
   c.dynamicPools=true;c.discovery??={};atomicJson(path,c);
  }
 }
-export function rpcEndpoint(path='.env',env=process.env){
- const local=existsSync(path)?parseEnv(readFileSync(path,'utf8')).SOLANA_RPC_URL:undefined;
- return local||env.SOLANA_RPC_URL||'';
+export function envValue(name,path='.env',env=process.env){
+ assert(/^[A-Z][A-Z0-9_]{0,60}$/.test(name),'ENV_NAME_INVALID');
+ const local=existsSync(path)?parseEnv(readFileSync(path,'utf8'))[name]:undefined;
+ return local||env[name]||'';
 }
+export function rpcEndpoint(path='.env',env=process.env){return envValue('SOLANA_RPC_URL',path,env)}
 export function validateEndpoint(value){
  let url;try{url=new URL(value)}catch{throw Error('RPC_URL_INVALID')}
  assert(typeof value==='string'&&value.length<=4096&&!/[\s"'\\#]/.test(value)&&url.protocol==='https:'&&!!url.hostname,'RPC_HTTPS_REQUIRED');
  return value;
 }
-export function writeEndpoint(path,value){
+export function writeEnvVar(path,name,value){
+ assert(/^[A-Z][A-Z0-9_]{0,60}$/.test(name),'ENV_NAME_INVALID');
  validateEndpoint(value);
  const original=existsSync(path)?readFileSync(path,'utf8'):'';
  // Append a final assignment, retaining unrelated environment variables; collapse
- // existing ordinary one-line RPC assignments. Node's dotenv uses the last value.
- const clean=original.split(/\r?\n/).filter(line=>!/^\s*(?:export\s+)?SOLANA_RPC_URL\s*=/.test(line)).join('\n');
+ // existing ordinary one-line assignments. Node's dotenv uses the last value.
+ const re=new RegExp('^\\s*(?:export\\s+)?'+name+'\\s*=');
+ const clean=original.split(/\r?\n/).filter(line=>!re.test(line)).join('\n');
  const tmp=path+'.'+randomUUID()+'.tmp';
- try{writeFileSync(tmp,clean.trimEnd()+'\nSOLANA_RPC_URL="'+value+'"\n',{flag:'wx',mode:0o600});renameSync(tmp,path)}
+ try{writeFileSync(tmp,clean.trimEnd()+'\n'+name+'="'+value+'"\n',{flag:'wx',mode:0o600});renameSync(tmp,path)}
  finally{if(existsSync(tmp))unlinkSync(tmp)}
+}
+export function writeEndpoint(path,value){writeEnvVar(path,'SOLANA_RPC_URL',value)}
+export function fallbackEndpoints(c,path='.env',env=process.env){
+ const out=[];
+ for(const p of c.fallbackProviders??[]){
+  const endpoint=envValue(p.envVar,path,env);
+  if(!endpoint)continue;
+  validateEndpoint(endpoint);
+  out.push({...p,transactionMode:c.transactionMode??'standard',endpoint});
+ }
+ return out;
+}
+export function fallbackStatus(c,path='.env',env=process.env){
+ return (c.fallbackProviders??[]).map(p=>({id:p.id,provider:p.provider,envVar:p.envVar,configured:!!envValue(p.envVar,path,env),quotaDaily:p.quotaDaily,quotaTotal:p.quotaTotal,spacingMs:p.spacingMs}));
 }
 export function settingsUpdate(c,body,{frozen=false}={}){
  assert(body&&typeof body==='object','CONFIG_BODY');
- const next={...c,discovery:{...c.discovery},costs:{...c.costs}};
+ const next={...c,discovery:{...c.discovery},costs:{...c.costs},fallbackProviders:Array.isArray(c.fallbackProviders)?c.fallbackProviders.map(p=>({...p,costs:{...p.costs}})):[]};
  for(const k of ['quotaDaily','quotaTotal','archiveEnabled','archivePython','driveSyncEnabled','driveRoot'])if(Object.hasOwn(body,k))next[k]=body[k];
+ if(Object.hasOwn(body,'fallbackProviders'))next.fallbackProviders=body.fallbackProviders;
  if(!frozen){
   for(const k of ['dynamicPools','pools','provider','transactionMode'])if(Object.hasOwn(body,k))next[k]=body[k];
   if(Object.hasOwn(body,'maxActive'))next.discovery.maxActive=body.maxActive;

@@ -14,5 +14,7 @@ const report={schemaVersion:1,kind:'FORWARD_COLLECTION_ACCEPTANCE',createdAt:new
  report.finalization=meta.finalization?JSON.parse(meta.finalization):null;
  report.rpcEvidence=evidenceCoverage(db);
  report.quality=buildQuality(db,c,meta);
+ if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_rpc_usage'").get())report.providerUsage=q('SELECT provider_id,day,method,n,cost FROM provider_rpc_usage ORDER BY provider_id,day,method');
+ if(c.fallbackProviders?.length)report.fallbackProviders=c.fallbackProviders.map(({id,provider,quotaDaily,quotaTotal,spacingMs})=>({id,provider,quotaDaily,quotaTotal,spacingMs}));
  db.exec('COMMIT');return report;}catch(e){db.exec('ROLLBACK');throw e}
 }

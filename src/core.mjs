@@ -31,6 +31,19 @@ export function config(c){
  assert(typeof c.archiveEnabled==='boolean'&&typeof c.archivePython==='string'&&c.archivePython.length>0,'ARCHIVE_CONFIG');
  c.driveSyncEnabled??=false;c.driveRoot??='';
  assert(typeof c.driveSyncEnabled==='boolean'&&typeof c.driveRoot==='string'&&(!c.driveSyncEnabled||c.archiveEnabled&&c.driveRoot.length>0),'DRIVE_SYNC_CONFIG');
+ c.fallbackProviders??=[];
+ assert(Array.isArray(c.fallbackProviders)&&c.fallbackProviders.length<=32,'FALLBACK_PROVIDERS_CONFIG');
+ const fbIds=new Set(),fbVars=new Set();
+ for(const p of c.fallbackProviders){
+  assert(p&&typeof p==='object'&&typeof p.id==='string'&&/^[a-z0-9][a-z0-9_-]{0,31}$/.test(p.id)&&p.id!=='primary'&&!fbIds.has(p.id),'FALLBACK_PROVIDER_ID');
+  assert(typeof p.provider==='string'&&/^[a-z0-9][a-z0-9_-]{0,31}$/.test(p.provider),'FALLBACK_PROVIDER_TYPE');
+  assert(typeof p.envVar==='string'&&/^SOLANA_RPC_URL_[A-Z0-9_]{1,40}$/.test(p.envVar)&&!fbVars.has(p.envVar),'FALLBACK_PROVIDER_ENV');
+  for(const k of ['quotaDaily','quotaTotal','spacingMs'])assert(Number.isSafeInteger(p[k])&&p[k]>0,'FALLBACK_PROVIDER_'+k);
+  assert(p.spacingMs>=250,'FALLBACK_PROVIDER_SPACING');
+  assert(METHODS.every(k=>Number.isSafeInteger(p.costs?.[k])&&p.costs[k]>0),'FALLBACK_PROVIDER_COSTS');
+  if(p.costs?.[BATCH_METHOD]!=null)assert(p.provider==='alchemy'&&Number.isSafeInteger(p.costs[BATCH_METHOD])&&p.costs[BATCH_METHOD]>0,'FALLBACK_PROVIDER_BATCH_COST');
+  fbIds.add(p.id);fbVars.add(p.envVar);
+ }
  return c;
 }
 export function openDb(path){
@@ -44,6 +57,7 @@ export function openDb(path){
  CREATE INDEX IF NOT EXISTS pool_interval_history ON pool_intervals(pool,entered_ms);
  CREATE TABLE IF NOT EXISTS budget_history(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,old_total INTEGER,old_daily INTEGER,new_total INTEGER NOT NULL,new_daily INTEGER NOT NULL,used_total INTEGER NOT NULL,used_today INTEGER NOT NULL,day TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rpc_usage(day TEXT,method TEXT,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(day,method));
+ CREATE TABLE IF NOT EXISTS provider_rpc_usage(provider_id TEXT NOT NULL,day TEXT NOT NULL,method TEXT NOT NULL,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(provider_id,day,method));
  CREATE TABLE IF NOT EXISTS rpc_evidence(id INTEGER PRIMARY KEY,method TEXT NOT NULL,received_ms INTEGER NOT NULL,request_json TEXT NOT NULL,body_gzip BLOB NOT NULL,body_sha TEXT NOT NULL,body_bytes INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS rpc_evidence_method ON rpc_evidence(method);
  CREATE TABLE IF NOT EXISTS rpc_evidence_links(kind TEXT NOT NULL,pool TEXT NOT NULL,object_key TEXT NOT NULL,evidence_id INTEGER NOT NULL REFERENCES rpc_evidence(id),PRIMARY KEY(kind,pool,object_key));
@@ -89,6 +103,19 @@ export function reserve(db,c,method,day=utcDay()){
   assert(total+cost<=c.quotaTotal,'QUOTA_EXHAUSTED_TOTAL');
   assert(today+cost<=c.quotaDaily,'QUOTA_EXHAUSTED_DAILY');
   db.prepare('INSERT INTO rpc_usage VALUES(?,?,1,?) ON CONFLICT(day,method) DO UPDATE SET n=n+1,cost=cost+excluded.cost').run(day,method,cost);
+  return {total:total+cost,today:today+cost};
+ });
+}
+export function reserveForProvider(db,p,method,day=utcDay()){
+ if(!p.id||p.id==='primary')return reserve(db,p,method,day);
+ assert(METHODS.includes(method)||(method===BATCH_METHOD&&p.provider==='alchemy'&&p.transactionMode==='alchemy-batch'&&Number.isSafeInteger(p.costs?.[BATCH_METHOD])&&p.costs[BATCH_METHOD]>0),'READ_ONLY_METHOD');
+ const cost=p.costs[method];assert(Number.isSafeInteger(cost)&&cost>0,'RPC_COST_INVALID');
+ return atomic(db,()=>{
+  const total=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM provider_rpc_usage WHERE provider_id=?').get(p.id).n;
+  const today=db.prepare('SELECT coalesce(sum(cost),0) AS n FROM provider_rpc_usage WHERE provider_id=? AND day=?').get(p.id,day).n;
+  assert(total+cost<=p.quotaTotal,'QUOTA_EXHAUSTED_TOTAL');
+  assert(today+cost<=p.quotaDaily,'QUOTA_EXHAUSTED_DAILY');
+  db.prepare('INSERT INTO provider_rpc_usage VALUES(?,?,?,1,?) ON CONFLICT(provider_id,day,method) DO UPDATE SET n=n+1,cost=cost+excluded.cost').run(p.id,day,method,cost);
   return {total:total+cost,today:today+cost};
  });
 }

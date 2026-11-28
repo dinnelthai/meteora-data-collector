@@ -184,8 +184,14 @@ def sync_study(c,dbpath,src,dest,final=False,incremental=False):
         require(old.get("study")==name and old.get("kind")=="FORWARD_DATASET_CATALOG","CATALOG_SCOPE")
         published={(x["pool"],x["day"],x["revision"]) for x in old["revisions"]}
         old_entries={(x["pool"],x["day"],x["revision"]):x for x in old["revisions"]}
+    pruned_path=dbpath.with_name(dbpath.name+".pruned-archives.json")
+    pruned_keys=set()
+    if pruned_path.is_file():
+        try:pruned_keys=set(json.loads(pruned_path.read_text()).get("pruned",[]))
+        except Exception:pruned_keys=set()
     first=dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).date()
     counts={"COPIED_LOCAL":0,"UNCHANGED":0}
+    seen_keys=set()
     if src.exists():
         folder(src)
         for pool,anchor in pools.items():
@@ -209,6 +215,7 @@ def sync_study(c,dbpath,src,dest,final=False,incremental=False):
                             require((pool,day.name,rev.name) not in published,"PUBLISHED_OUTSIDE_STUDY")
                             continue
                     key=(pool,day.name,rev.name);cache_key="/".join(key)
+                    seen_keys.add(key)
                     dst=study_dir/pool/day.name/rev.name
                     prior=cache.get(cache_key,{})
                     if not isinstance(prior,dict):prior={}
@@ -224,6 +231,12 @@ def sync_study(c,dbpath,src,dest,final=False,incremental=False):
                         src_stamp=stamps(rev,names);dst_stamp=stamps(dst,names)
                         if src_stamp is not None and dst_stamp is not None:
                             next_cache[cache_key]={"verifiedMs":now_ms(),"source":src_stamp,"dest":dst_stamp,"entry":entry}
+    for key in sorted(published - seen_keys):
+        if "/".join(key) not in pruned_keys:continue
+        pool,day_str,rev_name=key
+        dst=study_dir/pool/day_str/rev_name
+        entry=catalog_entry(dst,pool,day_str,pools.get(pool))
+        entries.append(entry);counts["UNCHANGED"]+=1
     catalog=publish_catalog(study_dir,name,ms,pools,entries,intervals)
     if incremental:save_cache(cache_path,scope,next_cache)
     return {"status":"LOCAL_COPY_VERIFIED" if not cached_count else "LOCAL_COPY_CACHED","study":name,"revisions":counts,"cachedRevisions":cached_count,"fullHashAudit":cached_count==0,
