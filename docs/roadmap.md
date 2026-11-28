@@ -4,6 +4,6 @@
 2. 完成逐笔 Swap / Add / Remove 及动态 fee 解码；记录未知事件和版本覆盖，不以交易条数冒充 Swap 数。
 3. Alchemy 批量 adapter 已实现，标准 RPC 保留；待真实池验证字段、分页、费用与索引滞后。
 4. 24h 运行验收：断点、窗口滞后、缺失原因、请求预算、存储空间；市场状态分布、时间 bucket 缺口及手续费/事件覆盖已实现基础版本，待24h真实验收。
-5. 每日 Parquet 分区、immutable revisions、manifest/hash 已实现；待真实吞吐及 autoresearch-dlmm reader 适配、Drive 同步。
+5. 每日 Parquet 分区、immutable revisions、manifest/hash 已实现；Drive 本地挂载同步及显式 revision reader 已实现；待真实吞吐、云端传输验证及 autoresearch-dlmm reader 适配。
 6. 前台 supervisor、每日额度暂停恢复、磁盘/心跳监控、自动报告已实现；待真实进程崩溃/网络断开/长跑验收，本地 dashboard 已实现基础版，待浏览器及真实运行验收。
 7. 15天冻结研究数据；仅研究项目读取，不在 collector 实现策略或交易。

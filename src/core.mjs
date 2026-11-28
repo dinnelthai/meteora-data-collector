@@ -28,6 +28,8 @@ export function config(c){
  assert(Number.isSafeInteger(c.minFreeBytes)&&c.minFreeBytes>=64*1024**2&&Number.isInteger(c.watchdogSeconds)&&c.watchdogSeconds>=60&&c.watchdogSeconds<=3600,'RUNTIME_CONFIG');
  c.archiveEnabled??=false;c.archivePython??='python3';
  assert(typeof c.archiveEnabled==='boolean'&&typeof c.archivePython==='string'&&c.archivePython.length>0,'ARCHIVE_CONFIG');
+ c.driveSyncEnabled??=false;c.driveRoot??='';
+ assert(typeof c.driveSyncEnabled==='boolean'&&typeof c.driveRoot==='string'&&(!c.driveSyncEnabled||c.archiveEnabled&&c.driveRoot.length>0),'DRIVE_SYNC_CONFIG');
  return c;
 }
 export function openDb(path){

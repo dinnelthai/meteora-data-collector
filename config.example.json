@@ -24,5 +24,7 @@
   "minFreeBytes": 2147483648,
   "watchdogSeconds": 180,
   "archiveEnabled": false,
-  "archivePython": "python3"
+  "archivePython": "python3",
+  "driveSyncEnabled": false,
+  "driveRoot": ""
 }
