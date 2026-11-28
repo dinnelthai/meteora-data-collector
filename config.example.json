@@ -26,5 +26,15 @@
   "archiveEnabled": false,
   "archivePython": "python3",
   "driveSyncEnabled": false,
-  "driveRoot": ""
+  "driveRoot": "",
+  "discovery": {
+    "maxActive": 5,
+    "minTvl": 20000,
+    "minVolume24h": 100000,
+    "minVolume1h": 10000,
+    "minAgeHours": 24,
+    "minHoldHours": 6,
+    "intervalSeconds": 300,
+    "coldChecks": 3
+  }
 }

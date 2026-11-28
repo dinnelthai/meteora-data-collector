@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.9.8）
+## 当前版本（0.10.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -115,3 +115,11 @@ decoderVersion=2：remove_all_liquidity 纳入撤流动性；ClaimFee/ClaimFee2 
 磁盘只保留原有最低剩余空间检查（默认2 GiB）和归档前检查，不扩展独立磁盘管理。不会自动删除原始数据。预算首次启用及重启配置变化写入 budget_history，保留旧/新限额、已消耗额及日期；不重置用量，不自动增加额度。报告区分 active 与 configured，预算仅在启动时生效。每个研究的独立预算不代表账户全局限额，用户须统筹共享账户。
 
 默认 data/collector.sqlite 仍使用 data/archive 和 data/reports。其他数据库（如 data/study02.sqlite）使用 data/study02.sqlite.study/archive 和 reports。旧非默认数据库曾使用共享目录的归档不自动迁移，需重新导出并核对；原目录保留。启动时冻结本次运行的配置供归档子进程使用，停止后清理快照；请停止后编辑配置。数据库路径限定 data/ 下 .sqlite 文件，目录及文件名仅字母数字、下划线、连字符。不同研究不共享本地归档、报告或缓存。
+
+## 动态池发现（D01/D02，选池计划阶段）
+
+    npm run discover -- config.json
+
+通过 Meteora 官方 GET /pools 按 volume_1h:desc 获取前100个非黑名单候选，客户端检查 TVL、24h/1h 成交量、创建时间、手续费与 token 地址，按1h成交量、1h手续费、TVL排序。config.json 的 pools 在计划中视为固定池，discovery.maxActive 默认5，动态席位为剩余名额。初始阈值见 config.example.json。无需 RPC URL，不修改 SQLite 或现有采集配置。
+
+可选第二参数为当前实际活动池 JSON 数组，每项 pool、enteredMs、coldStreak、lastObservedMs；输出 plan.observedActive 是观察状态更新，不代表切换已执行。候选外的动态在采池查询详情；接口失败不计冷却，低于准入且至少6小时、连续3次有效观察、存在更高1h成交量候选才建议替换。默认观察间隔300秒，重复过快不计数，超出两倍间隔重新计数。D03/D04 尚未接通，命令只输出一次计划，不自动轮询、增减池、启动付费RPC或改写研究身份。官方 API 文档 https://docs.meteora.ag/api-reference/dlmm/pools/pools 。真实 REST 可用性需本机验收。

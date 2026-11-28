@@ -1,6 +1,6 @@
 {
   "name": "meteora-data-collector",
-  "version": "0.9.8",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,7 +12,8 @@
     "report": "node src/report.mjs",
     "supervise": "node src/supervisor.mjs",
     "dashboard": "node src/dashboard.mjs",
-    "redecode": "node src/redecode.mjs"
+    "redecode": "node src/redecode.mjs",
+    "discover": "node src/discover.mjs"
   },
   "dependencies": {
     "@coral-xyz/anchor": "0.31.0",
