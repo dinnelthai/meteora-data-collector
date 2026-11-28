@@ -26,6 +26,8 @@ export function config(c){
  }
  c.minFreeBytes??=2*1024**3;c.watchdogSeconds??=180;
  assert(Number.isSafeInteger(c.minFreeBytes)&&c.minFreeBytes>=64*1024**2&&Number.isInteger(c.watchdogSeconds)&&c.watchdogSeconds>=60&&c.watchdogSeconds<=3600,'RUNTIME_CONFIG');
+ c.archiveEnabled??=false;c.archivePython??='python3';
+ assert(typeof c.archiveEnabled==='boolean'&&typeof c.archivePython==='string'&&c.archivePython.length>0,'ARCHIVE_CONFIG');
  return c;
 }
 export function openDb(path){

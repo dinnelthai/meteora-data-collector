@@ -22,5 +22,7 @@
   "transactionMode": "standard",
   "batchLagSlots": 64,
   "minFreeBytes": 2147483648,
-  "watchdogSeconds": 180
+  "watchdogSeconds": 180,
+  "archiveEnabled": false,
+  "archivePython": "python3"
 }

@@ -13,3 +13,8 @@ jobs:
       - run: npm install --ignore-scripts
       - run: npm test
       - run: node --input-type=module -e "await import('./src/protocol.mjs')"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-archive.txt
+      - run: python -m unittest discover -s archive -p 'test_*.py'

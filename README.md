@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.4.0）
+## 当前版本（0.5.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -52,8 +52,16 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 官方接口：https://www.alchemy.com/docs/chains/solana/solana-api-endpoints/get-transactions-for-address
 
+## Parquet 每日归档
+
+安装 Python 3.11+ 及 `pip install -r requirements-archive.txt`。手动运行 `python3 archive/export.py --config config.json`，或 `--day YYYY-MM-DD` 指定已结束的 UTC 日期。配置 archiveEnabled=true 后，采集进程每小时在独立子进程检查已结束日期（默认关闭，避免未安装依赖的环境反复报错）。可用 archivePython 指向虚拟环境 Python。无额外 RPC 请求。
+
+目录 data/archive/<pool>/<UTC day>/revision-<fingerprint>/，每版包含 bin_snapshots、pool_snapshots、swaps、liquidity_events、transactions、indexed 六张 Zstd Parquet 表与 manifest.json。原始链上整数以字符串保存；每行保留 SQLite 原始 gzip 证据 SHA256。未解码、部分解码、空日都明确记录；blockTime 缺失交易不能归入 UTC 日，计数在 sourceState.nullBlockTime。快照按本地接收 UTC，交易按链上 blockTime UTC。晚到交易/解码完成可生成新修订，不覆盖旧版；同一版本文件完整性校验后跳过。保留 SQLite，暂不清理原始证据；Parquet 是额外研究副本，不会立即释放原数据库空间。归档读取同一 SQLite 只读事务，长时间归档可能增加 WAL 空间。UTC 当天不自动导出，15天结束的最后一个未闭合日需次日手工归档。
+
+数据集不预设 train/validation/test；字段与研究项目相近但不是其旧版 manifest/schema 的直接替代，后续需要 reader/转换适配。不要把多个 revision 合并成重复样本。当前仅合成测试，真实磁盘及吞吐未测。
+
 ## 边界及下一步
 
-默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；尚未实现自动 Parquet/Drive 导出、市场状态覆盖、Web UI。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
+默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，尚未实现 Drive 导出、市场状态覆盖、Web UI。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。

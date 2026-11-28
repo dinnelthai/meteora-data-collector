@@ -7,7 +7,9 @@ import {decodePending} from './decode-lane.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
 import {acquireLock,atomicJson,freeBytes,requireDisk,remainingDayMs,retryDelay,actionFor} from './runtime.mjs';
 import {buildReport} from './report-core.mjs';
-const c=config(JSON.parse(readFileSync(process.argv[2]??'config.json','utf8')));
+import {archiveJob} from './archive-lane.mjs';
+const configPath=process.argv[2]??'config.json';
+const c=config(JSON.parse(readFileSync(configPath,'utf8')));
 assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
 mkdirSync(dirname(c.db),{recursive:true,mode:0o700});
 const lock=c.db+'.collector.lock',statusPath=c.db+'.status.json';
@@ -49,11 +51,12 @@ try{
  status(stop?'STOPPED':'STARTING');
  const rpc=rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard);
  async function maintenance(){
-  let nextReport=0,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
+  let nextReport=0,nextArchive=0,archiveTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
   while(!stop&&Date.now()<ends){
    try{
     requireDisk(c);
     if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING');
+    if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,configPath).finally(()=>{archiveTask=null});}
     if(Date.now()>=nextReport){
      const day=new Date().toISOString().slice(0,10);
      const report=buildReport(db,c);
@@ -67,6 +70,7 @@ try{
    }catch(e){const r=reason(e);if(r==='DISK_LOW')stopNow(r);else{console.error('maintenance',r);nextReport=Date.now()+60000}}
    await pause(1000);
   }
+  if(archiveTask)await archiveTask;
  }
  const maintenanceJob=maintenance();
  try{
