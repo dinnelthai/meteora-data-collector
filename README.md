@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.8.0）
+## 当前版本（0.9.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -74,7 +74,7 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 ## Google Drive 同步与 Colab
 
-可选本地挂载目录同步：设置 archiveEnabled=true、driveSyncEnabled=true、driveRoot（已有专用目录的绝对路径），并创建 opt-in 标记文件。每小时归档成功后只同步已校验的 Parquet 与 manifest；默认关闭，不自动上传。详见 [配置及 Colab 读取](docs/colab.md)。不提供云端上传完成保证。研究端必须显式选择 revision，不能自动拼接多个版本。
+可选本地挂载目录同步：设置 archiveEnabled=true、driveSyncEnabled=true、driveRoot（已有专用目录的绝对路径），并创建 opt-in 标记文件。每小时归档成功后只同步已校验的 Parquet 与 manifest；默认关闭，不自动上传。统一发布至 datasets/<study>/<pool>/<UTC day>/<revision>，每个 study 生成 catalog.json。详见 [数据生产契约](docs/data-warehouse.md)。采集器不依赖 Colab 或研究项目；[独立消费者读取示例](docs/colab.md) 仅供后续使用。不提供云端上传完成保证。研究端必须显式选择 revision，不能自动拼接多个版本。
 
 ## 边界及下一步
 

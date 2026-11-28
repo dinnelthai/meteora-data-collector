@@ -1,0 +1,38 @@
+# 数据仓库生产契约 v1
+
+采集器独立负责：实时采集、持久化、事件解码、质量统计、每日 Parquet、同步与目录发布。任何研究计算、训练划分、GPU、模型与策略均在消费端，不是 collector 的职责。无需 Colab 即可完整运行生产端。
+
+## 目录
+
+    MeteoraResearch/
+      .meteora-collector-sync
+      datasets/
+        study-<startedMs>-<anchor hash>/
+          catalog.json
+          <pool>/<UTC day>/revision-<fingerprint>/
+            manifest.json
+            bin_snapshots.parquet
+            pool_snapshots.parquet
+            swaps.parquet
+            liquidity_events.parquet
+            transactions.parquet
+            indexed.parquet
+
+未来可单独增加 quality_reports、raw_backups 等目录；当前不上传原始数据库、配置、凭证或完整运行日志。每个 revision 独立完整，不能把同一个 pool/day 的多个 revision 合并。UTC 已结束日方可归档；晚到交易生成新 revision。当前目录是第一版数据生产契约，不依赖任何消费者。
+
+## catalog.json
+
+每个 study 一个目录索引，含 schemaVersion、study、startedMs、pool/anchor、revision 相对路径、manifest SHA256、六表文件哈希/大小/行数、sourceState 和 quality。只发布本轮同步已验证的数据；同步全部成功后以同目录临时文件加替换方式更新索引。无变化时不重写；失败时保留上次索引，不能把它解释为当前所有文件仍然健康。源归档不得删除；如果已发布 revision 在下一次同步时消失，拒绝缩减目录索引并报告错误。数据完整性仍需独立验证；cloudUploadVerified=false 表示仅校验本地挂载，不承诺云端完成。多个设备不能同时向同一个 study 写入。
+
+## 启用
+
+保持本地 SQLite（WAL），安装 requirements-archive.txt；在真实 Google Drive 挂载目录下创建专用 MeteoraResearch 目录和内容为 ALLOW_PARQUET_ONLY 的 .meteora-collector-sync 文件。设置 config.json 的 archiveEnabled=true、driveSyncEnabled=true、driveRoot 为该专用目录绝对路径。手动归档：
+
+    python3 archive/export.py --config config.json
+    python3 archive/sync.py --config config.json
+
+自动模式每小时归档成功后同步，日志包含 catalog 相对路径与 revision 数。目录中若已经存在 v0.8 的顶层 study-*，不会删除、迁移或覆盖；v0.9 从本地 archive 重新发布到 datasets/，旧副本由用户核实后决定如何处理。无需运行任何研究代码。
+
+## 验收
+
+检查实际 Pool、快照、交易、解码、质量指标、每日六表、manifest 与 catalog。检查 Drive 客户端上传完成，并从独立设备读取并核对文件哈希，才能认定云端已验证。真实 24h 采集及实际云端验收仍待完成。不要把合成测试视为真实数据。

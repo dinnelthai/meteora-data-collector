@@ -71,6 +71,39 @@ def sync_revision(src,dest,pool,day,anchor):
     copy_verified(src/"manifest.json",rev/"manifest.json",file_sha(src/"manifest.json"))
     manifest(rev,pool,day,anchor)
     return "COPIED_LOCAL"
+def publish_catalog(study_dir,name,ms,pools,entries):
+    """Catalog contains only revisions verified during this synchronization."""
+    entries=sorted(entries,key=lambda x:(x["pool"],x["day"],x["revision"]))
+    keys={(e["pool"],e["day"],e["revision"]) for e in entries}
+    require(len(keys)==len(entries),"CATALOG_DUPLICATE")
+    data={"schemaVersion":1,"kind":"FORWARD_DATASET_CATALOG","study":name,"startedMs":ms,
+          "pools":[{"pool":p,"anchorExclusive":a} for p,a in sorted(pools.items())],
+          "generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"revisions":entries,
+          "historyComplete":False,"exactReplayReady":False,"cloudUploadVerified":False}
+    path=study_dir/"catalog.json"
+    if path.exists() or path.is_symlink():
+        old=json.loads(safe_file(path).read_text())
+        require(old.get("kind")==data["kind"] and old.get("study")==name and old.get("pools")==data["pools"],"CATALOG_SCOPE")
+        old_keys={(e["pool"],e["day"],e["revision"]) for e in old["revisions"]}
+        require(old_keys<=keys,"CATALOG_PREVIOUS_REVISION_MISSING")
+        old_stable={k:v for k,v in old.items() if k!="generatedAt"}
+        if old_stable=={k:v for k,v in data.items() if k!="generatedAt"}:return old
+    fd,tmp=tempfile.mkstemp(prefix=".catalog-",dir=study_dir)
+    try:
+        with os.fdopen(fd,"w",encoding="utf8") as out:
+            json.dump(data,out,indent=2);out.write("\n");out.flush();os.fsync(out.fileno())
+        os.replace(tmp,path)
+    finally:Path(tmp).unlink(missing_ok=True)
+    return data
+
+def catalog_entry(rev,pool,day,anchor):
+    m=manifest(rev,pool,day,anchor)
+    return {"pool":pool,"day":day,"revision":rev.name,
+            "manifest":f"{pool}/{day}/{rev.name}/manifest.json",
+            "manifestSha256":file_sha(rev/"manifest.json"),
+            "sourceState":m["sourceState"],"quality":m.get("quality",{}),
+            "files":m["files"],"rowsByTable":{x["kind"]:x["rows"] for x in m["files"]}}
+
 def study(db):
     db.row_factory=sqlite3.Row
     start=db.execute("SELECT v FROM meta WHERE k='startedMs'").fetchone()
@@ -93,7 +126,8 @@ def run(c):
     try:ms,pools,name=study(db)
     finally:db.close()
     require(set(pools)==set(c["pools"]),"POOL_SCOPE_MISMATCH")
-    study_dir=child_dir(dest,name)
+    study_dir=child_dir(child_dir(dest,'datasets'),name)
+    entries=[]
     first=dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).date()
     counts={"COPIED_LOCAL":0,"UNCHANGED":0}
     if src.exists():
@@ -111,7 +145,11 @@ def run(c):
                     if not (rev/"manifest.json").exists():continue
                     result=sync_revision(rev,study_dir,pool,day.name,anchor)
                     counts[result]+=1
-    return {"status":"LOCAL_COPY_VERIFIED","study":name,"revisions":counts,"cloudUploadVerified":False}
+                    entries.append(catalog_entry(study_dir/pool/day/rev.name,pool,day.name,anchor))
+    catalog=publish_catalog(study_dir,name,ms,pools,entries)
+    return {"status":"LOCAL_COPY_VERIFIED","study":name,"revisions":counts,
+            "catalog":f"datasets/{name}/catalog.json","catalogRevisions":len(catalog["revisions"]),
+            "cloudUploadVerified":False}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--config",default="config.json");a=p.parse_args()
     try:print(json.dumps(run(json.loads(Path(a.config).read_text()))))
