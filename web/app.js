@@ -18,11 +18,11 @@ function table(parent,headers,rows){
 function bar(parent,value,max){const b=el('div',null,'bar'),p=el('progress');p.max=max||1;p.value=value||0;b.append(p);parent.append(b)}
 function overview(s){
  const root=clear($('overview')),l=s.live,r=s.report,q=r?.quality?.pools??[],g=el('div',null,'grid');root.append(g);
- metric(g,'已初始化池 / 配置池',fmt(l?.pools?.length??0)+' / '+fmt(s.config.pools.length));metric(g,'Bin 快照',fmt(sum(l?.snapshots,'n')));metric(g,'已解码 Swap（无已知缺口）',fmt(l?sum(l.decoded.filter(x=>x.status==='DECODED_UNVERIFIED'),'swaps'):null));metric(g,'估算 RPC 用量',fmt(sum(l?.usage,'cost')));
+ metric(g,s.config.dynamicPools?'活动池 / 历史池':'已初始化池 / 配置池',s.config.dynamicPools?fmt((l?.poolIntervals??[]).filter(x=>x.exit_ms==null).length)+' / '+fmt(l?.pools?.length??0):fmt(l?.pools?.length??0)+' / '+fmt(s.config.pools.length));metric(g,'Bin 快照',fmt(sum(l?.snapshots,'n')));metric(g,'已解码 Swap（无已知缺口）',fmt(l?sum(l.decoded.filter(x=>x.status==='DECODED_UNVERIFIED'),'swaps'):null));metric(g,'估算 RPC 用量',fmt(sum(l?.usage,'cost')));
  const p=panel(root,'研究周期');const end=l?.endsMs,start=l?.startedMs;const elapsed=start&&end?Math.max(0,Math.min(1,(s.at-start)/(end-start))):null;
  p.append(el('div',elapsed==null?'尚未启动':(elapsed*100).toFixed(1)+'% · '+date(start)+' → '+date(end),'metric'));bar(p,elapsed,1);
  p.append(el('p','时间进度不是数据完整度。报告每小时刷新，心跳每10秒刷新。'));
- const a=panel(root,'采集池状态');table(a,['Pool','Bin 快照','原始交易','Bin 时间覆盖','最新快照'],s.config.pools.map(pool=>{const b=l?.snapshots.find(x=>x.pool===pool),t=l?.transactions.find(x=>x.pool===pool),v=q.find(x=>x.pool===pool);return [short(pool),b?.n,t?.n,pct(v?.snapshotTime.coveragePct),date(b?.lastMs)]}));
+ const a=panel(root,'采集池状态');table(a,['Pool','状态','Bin 快照','原始交易','Bin 时间覆盖','最新快照'],(s.config.dynamicPools?[...new Set([...s.config.pools,...(l?.pools??[]).map(x=>x.pool)])]:s.config.pools).map(pool=>{const b=l?.snapshots.find(x=>x.pool===pool),t=l?.transactions.find(x=>x.pool===pool),v=q.find(x=>x.pool===pool);return [short(pool),s.config.dynamicPools?((l?.poolIntervals??[]).some(x=>x.pool===pool&&x.exit_ms==null)?'在采':(l?.pools??[]).some(x=>x.pool===pool)?'已退出':'待启动'):(l?.pools??[]).some(x=>x.pool===pool)?'已初始化':'待启动',b?.n,t?.n,pct(v?.snapshotTime.coveragePct),date(b?.lastMs)]}));
  const lanes=panel(root,'采集服务');table(lanes,['采集任务','状态','最后成功','失败原因'],Object.entries(s.runtime?.lanes??{}).map(([k,v])=>[short(k.split(':')[0])+' / '+k.split(':')[1],v.state,date(v.lastSuccessAt),v.lastError]));
 }
 function quality(s){

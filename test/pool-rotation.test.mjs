@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb,pack,hash} from '../src/core.mjs';
-import {applyTransition,activeState,allIntervals,hasPending,finishIntervals,expectedPartitions} from '../src/pool-rotation.mjs';
+import {applyTransition,activeState,allIntervals,hasPending,finishIntervals,expectedPartitions,rotatePools} from '../src/pool-rotation.mjs';
 import {buildQuality} from '../src/quality.mjs';
 const A='A'.repeat(32),B='B'.repeat(32),C='C'.repeat(32),start=1767225600000,day=86400000;
 const d={pinned:[A],maxActive:2};
@@ -39,5 +39,18 @@ test('quality denominator excludes inactive interval and never bridges market wi
   const b=q.pools.find(r=>r.pool===B);
   assert.equal(b.snapshotTime.expectedBuckets,2*day/15000);assert.equal(b.market.nonOverlappingWindows,48);
   assert.ok(b.market.windows.every(w=>w.endMs<=start+day||w.startMs>=start+2*day));
+ }finally{db.close()}
+});
+
+test('coordinator restores memberships and performs real stop/start transition in order',async()=>{
+ const db=openDb(':memory:');try{
+  applyTransition(db,action(A),10,start,d);applyTransition(db,action(B),10,start,d);
+  const calls=[];let running=true;
+  await rotatePools({db,c:{...cfg,discovery:{maxActive:2}},rpc:async(m)=>{assert.equal(m,'getSlot');calls.push('anchor');return 30},
+   startPool:p=>{calls.push('start:'+p);if(p===C)running=false},
+   stopPool:async p=>{calls.push('stop:'+p)},running:()=>running,handle:r=>{throw Error(r)},clock:()=>start+day,
+   discover:async(_c,active)=>({candidates:[{pool:C}],missingActive:[],plan:{observedActive:active,actions:[{type:'REPLACE',pool:C,previousPool:B,reason:'CONFIRMED_COLD_POOL'}]}})});
+  assert.deepEqual(calls,['start:'+A,'start:'+B,'stop:'+B,'anchor','start:'+C]);
+  assert.deepEqual(activeState(db).map(r=>r.pool),[A,C]);
  }finally{db.close()}
 });

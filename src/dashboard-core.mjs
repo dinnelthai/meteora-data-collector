@@ -25,6 +25,7 @@ export function view(c,now=Date.now()){
    const q=(sql,...args)=>db.prepare(sql).all(...args);
    const meta=Object.fromEntries(q("SELECT k,v FROM meta WHERE k IN ('startedMs','endsMs')").map(r=>[r.k,Number(r.v)]));
    live={...meta,pools:q('SELECT * FROM pool_state'),snapshots:q('SELECT pool,count(*) AS n,sum(decoded*70) AS bins,max(observed_ms) AS lastMs FROM snapshots GROUP BY pool'),transactions:q('SELECT pool,count(*) AS n FROM transactions GROUP BY pool'),decoded:q('SELECT pool,status,count(*) AS n,sum(swap_count) AS swaps,sum(liquidity_count) AS liquidity FROM decoded_transactions GROUP BY pool,status'),usage:q('SELECT day,method,n,cost FROM rpc_usage ORDER BY day,method'),logs:q('SELECT at,pool,lane,status,detail FROM logs ORDER BY id DESC LIMIT 100')};
+   if(c.dynamicPools&&db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pool_intervals'").get())live.poolIntervals=q('SELECT * FROM pool_intervals ORDER BY id');
    db.exec('COMMIT');
   }catch{dbError='DB_READ_FAILED'}finally{db?.close()}
  }

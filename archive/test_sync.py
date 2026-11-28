@@ -92,3 +92,29 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sync_revision(src,dest,POOL,DAY,10),"COPIED_LOCAL")
         manifest(rev,POOL,DAY,10)
         self.assertFalse(any(rev.glob("*.copying")))
+
+ def test_dynamic_catalog_keeps_same_study_id_when_new_pool_arrives(self):
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);data=root/"data";data.mkdir();dest=root/"drive";dest.mkdir()
+        (dest/".meteora-collector-sync").write_text("ALLOW_PARQUET_ONLY")
+        dbpath=data/"collector.sqlite";src=study_root(dbpath)/"archive"
+        a=src/POOL/DAY;a.mkdir(parents=True);fixture(a)
+        db=sqlite3.connect(dbpath)
+        db.executescript("""CREATE TABLE meta(k,v);CREATE TABLE pool_state(pool,anchor);
+        CREATE TABLE pool_intervals(id,pool,entered_ms,anchor,exit_ms,exit_watermark,enter_reason,exit_reason);""")
+        db.executemany("INSERT INTO meta VALUES(?,?)",[("startedMs","1767225600000"),("dynamicPools","1"),("archiveTrackingEpoch","test-epoch")])
+        db.execute("INSERT INTO pool_state VALUES(?,?)",(POOL,10))
+        db.execute("INSERT INTO pool_intervals VALUES(?,?,?,?,?,?,?,?)",(1,POOL,1767225600000,10,None,None,"PINNED",None));db.commit()
+        c=dict(db=str(dbpath),driveRoot=str(dest),driveSyncEnabled=True,pools=[],dynamicPools=True)
+        first=run(c);self.assertEqual(first["catalogRevisions"],1)
+        bpool="B"*32;b=src/bpool/DAY;b.mkdir(parents=True);rev=fixture(b)
+        m=json.loads((rev/"manifest.json").read_text());m["pool"]=bpool;m["sourceState"]["anchor"]=20;(rev/"manifest.json").write_text(json.dumps(m))
+        db.execute("INSERT INTO pool_state VALUES(?,?)",(bpool,20))
+        db.execute("UPDATE pool_intervals SET exit_ms=?,exit_watermark=?,exit_reason=? WHERE id=1",(1767229200000,19,"COLD"))
+        db.execute("INSERT INTO pool_intervals VALUES(?,?,?,?,?,?,?,?)",(2,bpool,1767229200000,20,None,None,"ACTIVE_CANDIDATE",None));db.commit();db.close()
+        second=run(c,incremental=True)
+        self.assertEqual(first["study"],second["study"])
+        catalog=json.loads((dest/"datasets"/second["study"]/"catalog.json").read_text())
+        self.assertTrue(catalog["dynamicPools"]);self.assertEqual(len(catalog["revisions"]),2)
+        self.assertEqual(catalog["poolIntervals"][0]["exit_watermark"],19)
+        self.assertEqual({p["pool"] for p in catalog["pools"]},{POOL,bpool})

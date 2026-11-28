@@ -11,12 +11,14 @@ export function snapshotSlot(anchor,last,slot){
 }
 export async function snapshot(db,rpc,pool,hints,accept=()=>{}){
  const state=db.prepare('SELECT anchor FROM pool_state WHERE pool=?').get(pool);assert(state,'POOL_STATE');
+ const interval=db.prepare('SELECT anchor FROM pool_intervals WHERE pool=? AND exit_ms IS NULL').get(pool);
+ const anchor=interval?.anchor??state.anchor;
  const last=db.prepare('SELECT max(slot) slot FROM snapshots WHERE pool=?').get(pool).slot;
- const minContextSlot=Math.max(state.anchor+1,last??0);
+ const minContextSlot=Math.max(anchor+1,last??0);
  let addresses=hints.get(pool)??[pool,bitmapAddress(pool)];
  for(let i=0;i<4;i++){
   const result=await rpc('getMultipleAccounts',[addresses,{encoding:'base64',commitment:'finalized',minContextSlot}]);
-  const slotStatus=snapshotSlot(state.anchor,last,result?.context?.slot);
+  const slotStatus=snapshotSlot(anchor,last,result?.context?.slot);
   const x=examine(pool,addresses,result);hints.set(pool,x.required);
   if(x.complete){
    accept();
