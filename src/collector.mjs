@@ -1,5 +1,6 @@
 import {assert,pack,hash,txPage,atomic,log} from './core.mjs';
 import {examine,bitmapAddress} from './protocol.mjs';
+import {saveSnapshotMetrics} from './quality.mjs';
 import {fetchIndexedJson} from './market-api.mjs';
 export async function snapshot(db,rpc,pool,hints){
  let addresses=hints.get(pool)??[pool,bitmapAddress(pool)];
@@ -8,7 +9,7 @@ export async function snapshot(db,rpc,pool,hints){
   const x=examine(pool,addresses,result);hints.set(pool,x.required);
   if(x.complete){
    const raw=pack({addresses,result}),decoded=pack(x.report);
-   const r=db.prepare('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?,?,?)').run(pool,x.report.slot,Date.now(),x.report.expected,x.report.decoded,raw,decoded,hash(raw));
+   const r=atomic(db,()=>{const ms=Date.now();const r=db.prepare('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?,?,?)').run(pool,x.report.slot,ms,x.report.expected,x.report.decoded,raw,decoded,hash(raw));if(r.changes)saveSnapshotMetrics(db,x.report,ms);return r});
    log(db,pool,'snapshot',r.changes?'OK':'DUPLICATE_SLOT',{slot:x.report.slot,expected:x.report.expected,decoded:x.report.decoded});
    return;
   }

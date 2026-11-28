@@ -38,6 +38,12 @@ export function openDb(path){
  CREATE TABLE IF NOT EXISTS pool_state(pool TEXT PRIMARY KEY,anchor INTEGER NOT NULL,watermark INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS rpc_usage(day TEXT,method TEXT,n INTEGER NOT NULL,cost INTEGER NOT NULL,PRIMARY KEY(day,method));
  CREATE TABLE IF NOT EXISTS snapshots(pool TEXT,slot INTEGER,observed_ms INTEGER,expected INTEGER,decoded INTEGER,raw BLOB,decoded_json BLOB,sha TEXT,PRIMARY KEY(pool,slot));
+ CREATE TABLE IF NOT EXISTS snapshot_metrics(pool TEXT,slot INTEGER,observed_ms INTEGER,active_id INTEGER,bin_step INTEGER,mint_x TEXT,mint_y TEXT,fee_present INTEGER,active_present INTEGER,occupied_bins INTEGER,inventory_x TEXT,inventory_y TEXT,PRIMARY KEY(pool,slot));
+ CREATE INDEX IF NOT EXISTS metrics_time ON snapshot_metrics(pool,observed_ms);
+ CREATE INDEX IF NOT EXISTS snapshots_time ON snapshots(pool,observed_ms);
+ CREATE INDEX IF NOT EXISTS indexed_time ON indexed(pool,observed_ms);
+ CREATE TABLE IF NOT EXISTS tx_metrics(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,summary TEXT,PRIMARY KEY(pool,signature));
+ CREATE INDEX IF NOT EXISTS tx_metrics_time ON tx_metrics(pool,block_time);
  CREATE TABLE IF NOT EXISTS transactions(pool TEXT,signature TEXT,slot INTEGER,block_time INTEGER,raw BLOB,sha TEXT,PRIMARY KEY(pool,signature));
  CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY,raw BLOB,sha TEXT);
  CREATE TABLE IF NOT EXISTS batch_windows(pool TEXT,lower_slot INTEGER,upper_slot INTEGER,token TEXT,pages INTEGER,total INTEGER,last_slot INTEGER,last_index INTEGER,status TEXT,PRIMARY KEY(pool,lower_slot));

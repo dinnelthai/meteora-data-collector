@@ -2,7 +2,7 @@
 
 独立的 Meteora DLMM 前向数据采集项目。只采集首次启动后 finalized slot 的状态与交易，不回补启动之前的数据，不包含策略、钱包或交易执行。
 
-## 当前版本（0.5.0）
+## 当前版本（0.6.0）
 
 - 手动指定 1–5 个池；建议先 1 个，默认 15 秒快照、60 秒交易索引和 Meteora Pool 数据。
 - Alchemy HTTP RPC 或明确批准的 ZAN/其他 RPC；没有隐式公共 RPC fallback。Meteora 官方 REST 获取当前聚合池数据。
@@ -60,8 +60,14 @@ macOS 可使用 `caffeinate -i npm start` 防止空闲休眠，另开终端运�
 
 数据集不预设 train/validation/test；字段与研究项目相近但不是其旧版 manifest/schema 的直接替代，后续需要 reader/转换适配。不要把多个 revision 合并成重复样本。当前仅合成测试，真实磁盘及吞吐未测。
 
+## 数据覆盖与市场状态（M14）
+
+验收报告新增 quality：按研究启动时间对齐完整采集时间桶，计算 Bin 与 Meteora 覆盖率、最长连续缺失桶（包括开头和末尾），不足一个完整桶时覆盖率为 null。小时窗口互不重叠，至少80%快照桶、首尾不超过2个采集周期、连续缺口不超过2个周期且 active bin / token / bin step 一致才分类；按 Active Bin 的 Y/X 价格代理变化 >=1% 上涨、<=-1% 下跌，其余区间。波动率是相邻合格快照 log return 平方和开根，不年化，不填补缺失；并非成交价。窗口数不是独立样本数。
+
+快照新增轻量 metrics 表：已占用 Bin 数、X/Y 原始库存和 active bin / fee 参数覆盖。库存变化不等于 LP 净流量。解码新增 tx_metrics：只统计 DECODED_UNVERIFIED 的原始事件，按 X/Y 分别累加成交原始量、LP 新增与撤出、调仓次数；不把 X/Y 或跨池单位相加，不推断缺失手续费。报告按交易 blockTime UTC 日聚合，缺失时间和部分/失败/待解码单列。所有衍生统计不消耗 RPC，不提供统计充分性或精确回放保证。旧数据库的历史快照/已解码交易没有 metrics，报告标记缺失，不伪造；后续可离线重算。采集频率锁定研究数据库，避免改变覆盖率分母。报告中的行情阈值是初始诊断规则，不是策略参数。
+
 ## 边界及下一步
 
-默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，尚未实现 Drive 导出、市场状态覆盖、Web UI。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
+默认仍为标准 RPC；已实现可选 Alchemy 批量交易模式，尚待真实池验证。高活跃池可能耗尽每日预算或使分页落后；需要 24h 实测。增量索引每轮从最新页回扫至 watermark，未能找到边界、超出页数或交易限制均明确失败，不能声称历史完整。第一次 finalized anchor 是链上边界，不保证墙钟精确。Block order 存原始证据；离线增量解码 Swap/Swap2Evt、Add/Remove/Rebalancing、部分仓位事件，未知 CPI、缺失日志/调用数量不符记录为 gaps，未实现逐 Bin 回放。仅同一 context 的完整 bitmap 标记数组，超过 100 账户显式失败，不跨 slot 拼接。已增加同 slot LbPair 静态/动态手续费原始参数；已实现可选每日 Parquet 归档，已增加基础市场状态覆盖，尚未实现 Drive 导出、Web UI。进程监督已实现基础版本，尚待长期实测。先做数据可靠性，再扩展 UI。实际数据、RPC 额度与运行性能未实测。CI 使用合成测试，不证明真实接口可用。
 
 来源：MeteoraAg/dlmm-sdk commit 1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1，IDL Git blob 6715f5cf19dffa8651a185ac0dd823218c6a2a75；bitmap、bin-version、market-api 复用自 dinnelthai/autoresearch-dlmm commit bc836aeab6d9b53d211f656bd9c0364c7b515a8f。协议 PDA seed 参考上游 derive.ts 和 binArray.ts。

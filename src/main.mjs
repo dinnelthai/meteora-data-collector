@@ -44,6 +44,9 @@ try{
  else {assert(c.transactionMode==='standard'||!db.prepare('SELECT 1 FROM transactions LIMIT 1').get(),'NEW_DB_REQUIRED_FOR_BATCH');db.prepare('INSERT INTO meta VALUES(?,?)').run('transactionMode',c.transactionMode)}
  let start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs');
  if(!start){db.prepare('INSERT INTO meta VALUES(?,?)').run('startedMs',String(Date.now()));start=db.prepare('SELECT v FROM meta WHERE k=?').get('startedMs')}
+ const cadence=JSON.stringify({snapshotSeconds:c.snapshotSeconds,indexSeconds:c.indexSeconds});
+ const oldCadence=db.prepare("SELECT v FROM meta WHERE k='qualityCadence'").get();
+ if(oldCadence)assert(oldCadence.v===cadence,'STUDY_CADENCE_CHANGED');else db.prepare('INSERT INTO meta VALUES(?,?)').run('qualityCadence',cadence);
  const savedEnd=db.prepare('SELECT v FROM meta WHERE k=?').get('endsMs');
  ends=savedEnd?Number(savedEnd.v):Number(start.v)+c.runDays*86400000;
  if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
