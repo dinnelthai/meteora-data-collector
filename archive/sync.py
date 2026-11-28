@@ -177,10 +177,12 @@ def sync_study(c,dbpath,src,dest,final=False):
                 date=dt.date.fromisoformat(day.name)
                 if date<first or (end_ms is not None and day_ms(day.name)>=end_ms):continue
                 today=dt.datetime.now(dt.timezone.utc).date()
-                if date>today or (date==today and not final):continue
+                if date>today:continue
+                if date==today and not final and (end_ms is None or end_ms>int(dt.datetime.now(dt.timezone.utc).timestamp()*1000)):continue
                 folder(day)
                 for rev in sorted(day.glob("revision-*")):
                     if not (rev/"manifest.json").exists():continue
+                    if date==today and not final and (pool,day.name,rev.name) not in published:continue
                     if date==today or (end_ms is not None and day_ms(day.name)+DAY>end_ms):
                         m=manifest(rev,pool,day.name,anchor)
                         if not (m.get("fromMs")==day_ms(day.name) and m.get("untilMs")==end_ms and m.get("partialUtcDay") is True):
@@ -192,6 +194,7 @@ def sync_study(c,dbpath,src,dest,final=False):
     catalog=publish_catalog(study_dir,name,ms,pools,entries)
     return {"status":"LOCAL_COPY_VERIFIED","study":name,"revisions":counts,
             "catalog":f"datasets/{name}/catalog.json","catalogRevisions":len(catalog["revisions"]),
+            "verifiedRevisions":[{k:e[k] for k in ("pool","day","revision","manifestSha256")} for e in entries] if final else [],
             "cloudUploadVerified":False}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--config",default="config.json");p.add_argument("--final",action="store_true");a=p.parse_args()

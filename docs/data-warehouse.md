@@ -44,3 +44,5 @@
 ## 最终部分 UTC 日
 
 研究结束后 export.py --final 允许归档最后部分 UTC 日，manifest 含 fromMs、untilMs、partialUtcDay；指纹 v3 包含区间边界。sync.py --final 允许同步当日已截止部分分区，未到期不允许。日常任务不发布未截止日。最终报告标明待提交窗口、解码缺口和未验证尾部。云端完成仍需独立验证。
+
+最终收尾逐一验证预期 pool/day 分区及归档 revision，并确认已配置 Drive 的本地校验回执中包含每个最终 revision；不能仅以文件数量或进程退出码判定成功。

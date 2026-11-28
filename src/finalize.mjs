@@ -1,4 +1,4 @@
-import {assert,pause,log,reason} from './core.mjs';
+import {assert,pause,reason} from './core.mjs';
 import {decodePending} from './decode-lane.mjs';
 import {archiveJob} from './archive-lane.mjs';
 export function finalGaps(db,c){
@@ -46,10 +46,20 @@ export async function finalizeStudy(db,c,configPath,options={}){
   check();
   if(!output.ok)return save('RETRY_REQUIRED',{reason:output.sync?.reason??output.archive?.reason??'FINAL_ARCHIVE_FAILED',gaps,archive:output.archive,drive:output.sync});
   const results=output.archive?.payload?.results??[];
-  const days=Math.floor((end-1)/86400000)-Math.floor(start/86400000)+1;
-  const expected=days*c.pools.length;
+  const expectedKeys=new Set();
+  for(let day=Math.floor(start/86400000);day<=Math.floor((end-1)/86400000);day++){
+   const d=new Date(day*86400000).toISOString().slice(0,10);
+   for(const pool of c.pools)expectedKeys.add(pool+':'+d);
+  }
+  const expected=expectedKeys.size;
   const keys=new Set(results.map(r=>r.pool+':'+r.day));
-  if(!initialized||keys.size!==expected||results.length!==expected)return save('INCOMPLETE',{reason:'FINAL_ARCHIVE_COVERAGE',gaps,expectedPartitions:expected,actualPartitions:keys.size,archive:output.archive,drive:output.sync});
+  const valid=results.every(r=>expectedKeys.has(r.pool+':'+r.day)&&/^revision-[a-f0-9]{64}$/.test(r.revision)&&['EXPORTED','UNCHANGED'].includes(r.status));
+  if(!initialized||!valid||keys.size!==expected||results.length!==expected)return save('INCOMPLETE',{reason:'FINAL_ARCHIVE_COVERAGE',gaps,expectedPartitions:expected,actualPartitions:keys.size,archive:output.archive,drive:output.sync});
+  if(c.driveSyncEnabled){
+   const receipt=output.sync?.payload?.verifiedRevisions;
+   const published=new Set((Array.isArray(receipt)?receipt:[]).filter(r=>/^[a-f0-9]{64}$/.test(r.manifestSha256)).map(r=>r.pool+':'+r.day+':'+r.revision));
+   if(!output.sync?.ok||!results.every(r=>published.has(r.pool+':'+r.day+':'+r.revision)))return save('RETRY_REQUIRED',{reason:'FINAL_DRIVE_SELECTION_MISSING',gaps,archive:output.archive,drive:output.sync});
+  }
   return save('FINALIZED_WITH_UNVERIFIED_TAIL',{reason:'NO_POST_DEADLINE_RPC',gaps,expectedPartitions:expected,actualPartitions:keys.size,archive:output.archive,drive:output.sync,localArchiveVerified:true,driveLocalCopyVerified:!!output.sync?.ok});
  }catch(e){return save('RETRY_REQUIRED',{reason:reason(e),gaps:finalGaps(db,c),archive:output?.archive??null,drive:output?.sync??null})}
 }
