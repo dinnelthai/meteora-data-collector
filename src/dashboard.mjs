@@ -7,7 +7,7 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {config,assert,reason} from './core.mjs';
 import {loadConfig,savePools,locked,view} from './dashboard-core.mjs';
 import {initConfig,rpcEndpoint,validateEndpoint,writeEndpoint,writeEnvVar,fallbackEndpoints,fallbackStatus,settingsUpdate,startCheck} from './setup.mjs';
-import {atomicJson} from './runtime.mjs';
+import {atomicJson,clearStaleLocks} from './runtime.mjs';
 import {supervisorIdentity,requestStop} from './control.mjs';
 import {storageStatus,pruneSyncedArchives,cleanCaches,resetStudy} from './cleanup.mjs';
 const supervisorScript=fileURLToPath(new URL('./supervisor.mjs',import.meta.url));
@@ -116,6 +116,8 @@ server.listen(port,'127.0.0.1',()=>{
  console.log('Collector dashboard: '+origin);
  if(process.env.COLLECTOR_AUTOSTART==='1'){
   const c=loadConfig(cfg);
+  const cleared=clearStaleLocks(c.db);
+  if(cleared.length)console.log('Cleared stale locks: '+cleared.join(', '));
   if(!locked(c)&&readiness(c).ready){try{startCollector()}catch(e){startError=reason(e);console.error(startError)}}
  }
 });

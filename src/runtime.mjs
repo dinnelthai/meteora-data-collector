@@ -37,6 +37,22 @@ export function releaseExitedChild(path,pid,owner){
  if(!lock||!Number.isSafeInteger(pid)||lock.pid!==pid||lock.owner!==owner)return false;
  unlinkSync(path);return true;
 }
+function isPidAlive(pid){
+ if(!Number.isSafeInteger(pid)||pid<=0)return false;
+ try{process.kill(pid,0);return true}
+ catch(e){return e?.code==='EPERM'}
+}
+export function clearStaleLocks(dbPath){
+ const removed=[];
+ for(const suffix of ['.supervisor.lock','.collector.lock']){
+  const p=dbPath+suffix;
+  const lock=readLock(p);
+  if(!lock||!isPidAlive(lock.pid)){
+   try{unlinkSync(p);removed.push(p)}catch(e){if(e?.code!=='ENOENT')throw e}
+  }
+ }
+ return removed;
+}
 export function readStatus(path){
  try{return JSON.parse(readFileSync(path,'utf8'))}catch{return null}
 }

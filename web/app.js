@@ -77,7 +77,7 @@ function renderFbList(running){
    mk('供应商（zan/helius/chainstack/alchemy）','text',p.provider,v=>{p.provider=v.trim().toLowerCase()},'zan'),
    mk('每日额度（UTC）','number',p.quotaDaily,v=>{p.quotaDaily=Number(v)}),
    mk('累计额度','number',p.quotaTotal,v=>{p.quotaTotal=Number(v)}),
-   mk('请求间隔 ms (≥250)','number',p.spacingMs,v=>{p.spacingMs=Number(v)}),
+   mk('请求间隔 ms (≥50)','number',p.spacingMs,v=>{p.spacingMs=Number(v)}),
    mk('RPC URL（'+(p.configured?'已配置，留空保留':'未配置，必填 HTTPS')+'）','password',p.url??'',v=>{p.url=v.trim()},'https://…')
   );
   const del=el('button','删除节点','secondary');del.type='button';del.disabled=running||busy;
@@ -115,13 +115,20 @@ function exportsView(s){
 function pools(s){
  const root=clear($('pools')),l=s.live,c=s.config;
  const a=panel(root,'采集池列表');
- a.append(el('p',c.dynamicPools?'自动发现 · 同时最多 '+c.maxActive+' 个池':'固定池模式'));
+ a.append(el('p',c.dynamicPools?'分层自动轮换 · 同时最多 '+c.maxActive+' 个池（12h 单次切片）':'固定池模式'));
  const addresses=[...new Set([...c.pools,...(l?.pools??[]).map(x=>x.pool)])];
  table(a,['Pool 地址','状态','Bin 快照','原始交易','最新快照'],addresses.map(pool=>{
   const b=l?.snapshots.find(x=>x.pool===pool),t=l?.transactions.find(x=>x.pool===pool);
   const status=c.dynamicPools?(l?.poolIntervals??[]).some(x=>x.pool===pool&&x.exit_ms==null)?'在采':(l?.pools??[]).some(x=>x.pool===pool)?'已退出':'待启动':(l?.pools??[]).some(x=>x.pool===pool)?'已初始化':'待启动';
   return [pool,status,b?.n,t?.n,date(b?.lastMs)]
  }));
+ if(c.dynamicPools&&l?.poolIntervals?.length){
+  const iv=panel(root,'切片轮换记录（pool_intervals）');
+  table(iv,['序号','Pool','入池原因/分层','入池时间','退池时间','已采时长','退池原因'],[...l.poolIntervals].reverse().map(r=>{
+   const durHours=(((r.exit_ms??s.at)-r.entered_ms)/3600000).toFixed(2)+' h';
+   return [r.id,short(r.pool),r.enter_reason,date(r.entered_ms),r.exit_ms?date(r.exit_ms):'采集中',durHours,r.exit_reason??'—'];
+  }));
+ }
 }
 const pages={overview,pools,settings,quality,quota,exports:exportsView};
 function render(s){$('status').textContent=s.heartbeatStale?'心跳过期':s.runtime?.state??(s.ownedRunning?'启动中':'未启动');$('start').disabled=busy||!s.setup?.ready||s.locked||s.ownedRunning;if(!s.ownedRunning&&s.setup?.error)$('notice').textContent='无法启动：'+s.setup.error+'，请打开配置。';else if(s.startError||s.supervisor?.reason&&['RESTART_BACKOFF','RESTART_LIMIT'].includes(s.supervisor.state))$('notice').textContent='采集启动失败：'+(s.startError??s.supervisor.reason);else if(s.lastExit?.code)$('notice').textContent='采集已退出：'+(s.lastExit.reason??s.lastExit.code);$('setup-link').hidden=!!s.setup?.ready;$('stop').disabled=busy||!s.ownedRunning;$('updated').textContent='本地状态更新时间 '+date(s.at)+(s.dbError?' · '+s.dbError:'');pages[tab](s)}

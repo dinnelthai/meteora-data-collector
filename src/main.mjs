@@ -1,6 +1,6 @@
 import {readFileSync,closeSync,unlinkSync,mkdirSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {config,openDb,assert,log,reason,pause,recordBudget} from './core.mjs';
+import {config,openDb,assert,log,reason,pause,recordBudget,pruneDecodedBlocks} from './core.mjs';
 import {rpcClient} from './rpc.mjs';
 import {snapshot,transactions,indexed} from './collector.mjs';
 import {decodePending} from './decode-lane.mjs';
@@ -65,7 +65,7 @@ try{
  if(!savedEnd)db.prepare('INSERT INTO meta VALUES(?,?)').run('endsMs',String(ends));
  recordBudget(db,c);
  // Snapshot the validated operational settings so editing config.json during a run cannot redirect archive/sync.
- runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot','dynamicPools','discovery','fallbackProviders'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
+ runConfigPath=c.db+'.run-config.json';atomicJson(runConfigPath,Object.fromEntries(['pools','provider','db','snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions','costs','transactionMode','batchLagSlots','minFreeBytes','watchdogSeconds','archiveEnabled','archivePython','driveSyncEnabled','driveRoot','storeRpcEvidence','pruneDecodedBlocks','rcloneRemote','dynamicPools','discovery','fallbackProviders'].filter(k=>Object.hasOwn(c,k)).map(k=>[k,c[k]])));
  if(Date.now()>=ends)stopNow('STUDY_PERIOD_ENDED');
  status(stop?'FINALIZING':'STARTING');
  if(!stop)assert(process.env.SOLANA_RPC_URL,'RPC_URL_REQUIRED');
@@ -73,12 +73,17 @@ try{
  const rpc=stop?null:rpcClient(db,c,process.env.SOLANA_RPC_URL,fetch,guard,{fallbacks,onActiveProvider:p=>{activeRpcProvider=p}});
  const observationGuard=()=>assert(!stop&&Date.now()<ends,'STOP_REQUESTED');
  async function maintenance(){
-  let nextReport=0,nextArchive=0,archiveTask=null,reportTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
+  let nextReport=0,nextArchive=0,nextPrune=Date.now()+1800000,archiveTask=null,reportTask=null,lastDaily=db.prepare("SELECT v FROM meta WHERE k='lastDailyReport'").get()?.v??null;
   const beat=()=>{if(Date.now()-heartbeatAt>=10000)status(rpcPausedUntil>Date.now()?'RPC_PAUSED_DAILY':'RUNNING')};
   while(!stop&&Date.now()<ends){
    try{
     requireDisk(c);
     beat();
+    if(c.pruneDecodedBlocks&&Date.now()>=nextPrune){
+     nextPrune=Date.now()+1800000;
+     const pruned=pruneDecodedBlocks(db);
+     if(pruned>0)log(db,null,'maintenance','PRUNED_BLOCKS',{deleted:pruned});
+    }
     if(c.archiveEnabled&&!archiveTask&&Date.now()>=nextArchive){nextArchive=Date.now()+3600000;archiveTask=archiveJob(db,c,runConfigPath,{cancelled:()=>cancelled||stop,heartbeat:beat}).finally(()=>{archiveTask=null});}
     if(!reportTask&&Date.now()>=nextReport){
      const day=new Date().toISOString().slice(0,10);
@@ -107,11 +112,13 @@ try{
     }catch(e){const r=reason(e);log(db,pool,'study','FAILED',{reason:r});const until=handle(r)||Date.now()+retryDelay(++failures);while(!stop&&Date.now()<Math.min(until,ends))await pause(1000)}
    }
   }
-  const hints=new Map(),makeLanes=pool=>[
+  const hints=new Map(),makeLanes=(pool,{snapshotOnly=false}={})=>[
    {pool,name:'snapshot',every:c.snapshotSeconds,paid:true,fn:()=>snapshot(db,rpc,pool,hints,observationGuard)},
    {pool,name:'indexed',every:c.indexSeconds,paid:false,fn:()=>indexed(db,pool,observationGuard)},
-   {pool,name:'transactions',every:c.transactionSeconds,paid:true,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
-   {pool,name:'decode',every:10,paid:false,fn:()=>decodePending(db,pool,100)}
+   ...(snapshotOnly?[]:[
+    {pool,name:'transactions',every:c.transactionSeconds,paid:true,fn:()=>c.transactionMode==='alchemy-batch'?batchTransactions(db,rpc,pool,c):transactions(db,rpc,pool,c)},
+    {pool,name:'decode',every:10,paid:false,fn:()=>decodePending(db,pool,100)}
+   ])
   ].map(x=>({...x,next:0,failures:0}));
   async function lane(l,active=()=>true){
    const k=l.pool+':'+l.name;health[k]={state:'IDLE',failures:0,lastSuccessAt:null,lastAttemptAt:null};
@@ -130,10 +137,10 @@ try{
   }
   if(!stop&&c.dynamicPools){
    const jobs=new Map(),running=()=>!stop&&Date.now()<ends;
-   const startPool=pool=>{
+   const startPool=(pool,opts={})=>{
     assert(!jobs.has(pool),'POOL_ALREADY_RUNNING');
     const job={active:true,promise:null};
-    jobs.set(pool,job);job.promise=Promise.all(makeLanes(pool).map(l=>lane(l,()=>job.active)));
+    jobs.set(pool,job);job.promise=Promise.all(makeLanes(pool,opts).map(l=>lane(l,()=>job.active)));
    };
    const stopPool=async pool=>{
     const job=jobs.get(pool);if(!job)return;

@@ -3,9 +3,20 @@ const BASE='https://dlmm.datapi.meteora.ag';
 const assert=(v,m)=>{if(!v)throw Error(m)};
 const addr=v=>typeof v==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v);
 const metric=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
-export const ACTIVE_POOL_PATH='/pools?'+new URLSearchParams({page:'1',page_size:'100',sort_by:'volume_1h:desc',filter_by:'is_blacklisted=false'}).toString();
+export const poolListPath=(sortBy,page='1',filterBy='is_blacklisted=false')=>'/pools?'+new URLSearchParams({page:String(page),page_size:'100',sort_by:sortBy,filter_by:filterBy}).toString();
+export const ACTIVE_POOL_PATH=poolListPath('volume_1h:desc');
+export const DISCOVERY_POOL_PATHS=[
+ poolListPath('fee_1h:desc','1','is_blacklisted=false && tvl>=3000'),
+ poolListPath('fee_1h:desc','2','is_blacklisted=false && tvl>=3000'),
+ poolListPath('fee_1h:desc','3','is_blacklisted=false && tvl>=3000'),
+ poolListPath('volume_30m:desc','1','is_blacklisted=false && tvl>=3000'),
+ poolListPath('volume_1h:desc','1','is_blacklisted=false'),
+ poolListPath('volume_24h:desc','1','is_blacklisted=false'),
+ poolListPath('fee_24h:desc','1','is_blacklisted=false'),
+ poolListPath('tvl:desc','1','is_blacklisted=false')
+];
 export async function fetchIndexedJson(path,{fetcher=fetch,limit=256*1024}={}){
- assert(path===ACTIVE_POOL_PATH||/^\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/ohlcv\?[a-z0-9_=&]+)?$/.test(path)||/^\/pools\?page=1&page_size=100&query=[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(path),'INDEX_PATH_INVALID');
+ assert(DISCOVERY_POOL_PATHS.includes(path)||/^\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/ohlcv\?[a-z0-9_=&]+)?$/.test(path)||/^\/pools\?page=1&page_size=100&query=[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(path),'INDEX_PATH_INVALID');
  let res;
  try{res=await fetcher(BASE+path,{signal:AbortSignal.timeout(8000),redirect:'error'})}catch{throw Error('INDEX_NETWORK_OR_TIMEOUT')}
  if(!res.ok)throw Error(res.status===429?'INDEX_RATE_LIMITED':res.status===404?'INDEX_NOT_FOUND':'INDEX_HTTP_ERROR');

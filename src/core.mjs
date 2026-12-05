@@ -16,7 +16,7 @@ export function config(c){
  assert(Array.isArray(c.pools)&&c.pools.length>=(c.dynamicPools?0:1)&&c.pools.length<=5&&new Set(c.pools).size===c.pools.length&&c.pools.every(addr),'POOL_CONFIG');
  assert(['alchemy','zan','custom','public'].includes(c.provider),'PROVIDER');
  for(const k of ['snapshotSeconds','transactionSeconds','indexSeconds','runDays','quotaTotal','quotaDaily','spacingMs','maxPages','maxTransactions'])assert(Number.isSafeInteger(c[k])&&c[k]>0,'CONFIG_'+k);
- assert(c.snapshotSeconds>=10&&c.transactionSeconds>=15&&c.indexSeconds>=30&&c.runDays<=30&&c.spacingMs>=250&&c.maxPages<=100&&c.maxTransactions<=10000,'CONFIG_BOUNDS');
+ assert(c.snapshotSeconds>=10&&c.transactionSeconds>=15&&c.indexSeconds>=30&&c.runDays<=30&&c.spacingMs>=50&&c.maxPages<=100&&c.maxTransactions<=10000,'CONFIG_BOUNDS');
  assert(METHODS.every(k=>Number.isSafeInteger(c.costs?.[k])&&c.costs[k]>0),'COST_CONFIG');
  assert(typeof c.db==='string'&&/^data\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.sqlite$/.test(c.db),'DB_PATH');
  c.transactionMode??='standard';
@@ -31,6 +31,12 @@ export function config(c){
  assert(typeof c.archiveEnabled==='boolean'&&typeof c.archivePython==='string'&&c.archivePython.length>0,'ARCHIVE_CONFIG');
  c.driveSyncEnabled??=false;c.driveRoot??='';
  assert(typeof c.driveSyncEnabled==='boolean'&&typeof c.driveRoot==='string'&&(!c.driveSyncEnabled||c.archiveEnabled&&c.driveRoot.length>0),'DRIVE_SYNC_CONFIG');
+ c.storeRpcEvidence??=true;
+ assert(typeof c.storeRpcEvidence==='boolean','RPC_EVIDENCE_CONFIG');
+ c.pruneDecodedBlocks??=false;
+ assert(typeof c.pruneDecodedBlocks==='boolean','PRUNE_BLOCKS_CONFIG');
+ c.rcloneRemote??='';
+ assert(typeof c.rcloneRemote==='string'&&!/[\r\n]/.test(c.rcloneRemote)&&(!c.rcloneRemote||c.driveSyncEnabled),'RCLONE_REMOTE_CONFIG');
  c.fallbackProviders??=[];
  assert(Array.isArray(c.fallbackProviders)&&c.fallbackProviders.length<=32,'FALLBACK_PROVIDERS_CONFIG');
  const fbIds=new Set(),fbVars=new Set();
@@ -39,7 +45,7 @@ export function config(c){
   assert(typeof p.provider==='string'&&/^[a-z0-9][a-z0-9_-]{0,31}$/.test(p.provider),'FALLBACK_PROVIDER_TYPE');
   assert(typeof p.envVar==='string'&&/^SOLANA_RPC_URL_[A-Z0-9_]{1,40}$/.test(p.envVar)&&!fbVars.has(p.envVar),'FALLBACK_PROVIDER_ENV');
   for(const k of ['quotaDaily','quotaTotal','spacingMs'])assert(Number.isSafeInteger(p[k])&&p[k]>0,'FALLBACK_PROVIDER_'+k);
-  assert(p.spacingMs>=250,'FALLBACK_PROVIDER_SPACING');
+  assert(p.spacingMs>=50,'FALLBACK_PROVIDER_SPACING');
   assert(METHODS.every(k=>Number.isSafeInteger(p.costs?.[k])&&p.costs[k]>0),'FALLBACK_PROVIDER_COSTS');
   if(p.costs?.[BATCH_METHOD]!=null)assert(p.provider==='alchemy'&&Number.isSafeInteger(p.costs[BATCH_METHOD])&&p.costs[BATCH_METHOD]>0,'FALLBACK_PROVIDER_BATCH_COST');
   fbIds.add(p.id);fbVars.add(p.envVar);
@@ -49,7 +55,7 @@ export function config(c){
 export function openDb(path){
  mkdirSync(dirname(path),{recursive:true,mode:0o700});
  const db=new DatabaseSync(path);
- db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
+ db.exec('PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
  db.exec(`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS pool_state(pool TEXT PRIMARY KEY,anchor INTEGER NOT NULL,watermark INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS pool_intervals(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,entered_ms INTEGER NOT NULL,anchor INTEGER NOT NULL,exit_ms INTEGER,exit_watermark INTEGER,enter_reason TEXT NOT NULL,exit_reason TEXT,cold_streak INTEGER NOT NULL DEFAULT 0,last_observed_ms INTEGER);
@@ -159,4 +165,19 @@ export function recordBudget(db,c,day=utcDay()){
   db.prepare("INSERT INTO meta VALUES('activeBudget',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(next));
   return true;
  });
+}
+
+export function pruneDecodedBlocks(db,keepSlots=500){
+ const maxSlot=db.prepare('SELECT max(slot) AS m FROM blocks').get()?.m;
+ if(!Number.isSafeInteger(maxSlot)||maxSlot<=keepSlots)return 0;
+ const cutoff=maxSlot-keepSlots;
+ const deleted=atomic(db,()=>{
+  const r=db.prepare(`DELETE FROM blocks WHERE slot<?
+   AND NOT EXISTS (SELECT 1 FROM transactions t LEFT JOIN decoded_transactions d ON d.pool=t.pool AND d.signature=t.signature WHERE t.slot=blocks.slot AND d.signature IS NULL)
+   AND NOT EXISTS (SELECT 1 FROM standard_signatures s WHERE s.slot=blocks.slot AND s.done=0)
+   AND NOT EXISTS (SELECT 1 FROM standard_windows w WHERE w.status!='COMPLETE' AND blocks.slot>w.lower_slot AND blocks.slot<=w.upper_slot)`).run(cutoff);
+  return Number(r.changes??0);
+ });
+ if(deleted>0){try{db.exec('PRAGMA incremental_vacuum(512);')}catch{}}
+ return deleted;
 }

@@ -13,9 +13,10 @@
     "supervise": "node src/supervisor.mjs",
     "dashboard": "node src/dashboard.mjs",
     "redecode": "node src/redecode.mjs",
-    "discover": "node src/discover.mjs",
+    "discover": "node --env-file-if-exists=.env src/discover.mjs",
     "collect": "node --env-file-if-exists=.env src/main.mjs",
-    "stop": "node src/stop.mjs"
+    "stop": "node src/stop.mjs",
+    "usage-report": "node src/daily-usage-report.mjs"
   },
   "dependencies": {
     "@coral-xyz/anchor": "0.31.0",

@@ -2,6 +2,13 @@ import {assert,reserveForProvider,pause,log,reason,BATCH_METHOD} from './core.mj
 import {parseRpcJson,saveRpcEvidence} from './rpc-evidence.mjs';
 const hardFailoverError=r=>r==='RPC_HTTP_401'||r==='RPC_HTTP_402'||r==='RPC_HTTP_403';
 const failoverError=r=>hardFailoverError(r)||r==='RPC_NETWORK_OR_TIMEOUT'||r==='RPC_HTTP_429'||r==='RPC_RESPONSE'||/^RPC_HTTP_5\d\d$/.test(r);
+function withTimeout(promise,ms,onTimeout){
+ let timer;
+ const timeout=new Promise((_,reject)=>{
+  timer=setTimeout(()=>{try{onTimeout?.()}catch{};reject(Error('RPC_NETWORK_OR_TIMEOUT'))},ms);
+ });
+ return Promise.race([promise,timeout]).finally(()=>clearTimeout(timer));
+}
 export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
  const makeProfile=(p,ep)=>{
   const url=new URL(ep);assert(url.protocol==='https:','RPC_HTTPS_REQUIRED');
@@ -16,18 +23,43 @@ export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
  for(const fb of options.fallbacks??[])providers.push(makeProfile(fb,fb.endpoint));
  const cooldownMs=options.cooldownMs??60000;
  const hardCooldownMs=options.hardCooldownMs??600000;
- let id=0,tail=Promise.resolve(),activeId=null;
+ const timeoutMs=options.timeoutMs??15000;
+ const bodyTimeoutMs=options.bodyTimeoutMs??30000;
+ let id=0,activeId=null,pumping=false;
+ const hi=[],lo=[];
  async function callOne(p,method,params){
   await pause(Math.max(0,p.next-Date.now()));
   p.next=Date.now()+p.spacingMs;
+  const ac=new AbortController();
   let res;const rid=++id;
-  try{res=await fetcher(p.url,{method:'POST',headers:{'content-type':'application/json',...(p.authHeader?{authorization:p.authHeader}:{})},body:JSON.stringify({jsonrpc:'2.0',id:rid,method,params}),signal:AbortSignal.timeout(15000),redirect:'error'})}catch{throw Error('RPC_NETWORK_OR_TIMEOUT')}
-  if(!res.ok){await res.body?.cancel().catch(()=>{});throw Error('RPC_HTTP_'+res.status)}
+  try{
+   res=await withTimeout(
+    fetcher(p.url,{method:'POST',headers:{'content-type':'application/json',...(p.authHeader?{authorization:p.authHeader}:{})},body:JSON.stringify({jsonrpc:'2.0',id:rid,method,params}),signal:ac.signal,redirect:'error'}),
+    timeoutMs,
+    ()=>ac.abort()
+   );
+  }catch{ac.abort();throw Error('RPC_NETWORK_OR_TIMEOUT')}
+  if(!res.ok){res.body?.cancel().catch(()=>{});ac.abort();throw Error('RPC_HTTP_'+res.status)}
   const chunks=[];let bytes=0;const reader=res.body.getReader();
-  try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;assert(bytes<=32*1024*1024,'RPC_BODY_LIMIT');chunks.push(Buffer.from(value))}}catch(e){if(e?.message==='RPC_BODY_LIMIT')throw e;throw Error('RPC_NETWORK_OR_TIMEOUT')}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+  const bodyDeadline=Date.now()+bodyTimeoutMs;
+  try{
+   while(true){
+    const remaining=Math.max(1,bodyDeadline-Date.now());
+    const {done,value}=await withTimeout(reader.read(),remaining,()=>{ac.abort();reader.cancel().catch(()=>{})});
+    if(done)break;
+    bytes+=value.length;assert(bytes<=32*1024*1024,'RPC_BODY_LIMIT');chunks.push(Buffer.from(value));
+   }
+  }catch(e){
+   ac.abort();reader.cancel().catch(()=>{});
+   if(e?.message==='RPC_BODY_LIMIT')throw e;
+   throw Error('RPC_NETWORK_OR_TIMEOUT');
+  }finally{
+   reader.cancel().catch(()=>{});
+   try{reader.releaseLock()}catch{}
+  }
   const body=Buffer.concat(chunks);let parsed;try{parsed=parseRpcJson(body)}catch(e){if(e?.message==='RPC_NUMBER_SOURCE_UNAVAILABLE')throw e;throw Error('RPC_JSON')}
   assert(parsed.jsonrpc==='2.0'&&parsed.id===rid&&!parsed.error&&Object.hasOwn(parsed,'result'),'RPC_RESPONSE');
-  saveRpcEvidence(db,method,params,body,parsed.result);
+  if(c.storeRpcEvidence!==false)saveRpcEvidence(db,method,params,body,parsed.result);
   return parsed.result;
  }
  async function request(method,params){
@@ -69,5 +101,15 @@ export function rpcClient(db,c,endpoint,fetcher=fetch,guard=()=>{},options={}){
   if(sawTotal)throw Error('QUOTA_EXHAUSTED_TOTAL');
   throw Error('RPC_PROVIDER_UNAVAILABLE');
  }
- return (m,p)=>{const job=tail.then(()=>request(m,p));tail=job.catch(()=>{});return job};
+ function pump(){
+  if(pumping)return;
+  const next=hi.shift()??lo.shift();
+  if(!next)return;
+  pumping=true;
+  request(next.m,next.p).then(next.resolve,next.reject).finally(()=>{pumping=false;pump()});
+ }
+ return (m,p,opts={})=>new Promise((resolve,reject)=>{
+  (opts?.priority?hi:lo).push({m,p,resolve,reject});
+  pump();
+ });
 }

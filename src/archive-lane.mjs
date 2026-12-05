@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process';
+import {join} from 'node:path';
 import {log,reason} from './core.mjs';
 function job(db,c,configPath,script,lane,options={}){
  return new Promise(resolve=>{
@@ -25,6 +26,31 @@ function job(db,c,configPath,script,lane,options={}){
   child.once('error',()=>finish(1));child.once('close',code=>finish(code));
  });
 }
+function rcloneJob(db,c,options={}){
+ return new Promise(resolve=>{
+  const src=join(c.driveRoot,'datasets');
+  const dst=c.rcloneRemote.replace(/\/+$/,'')+'/datasets';
+  const child=spawn('rclone',['copy','--checksum','--transfers','2','--checkers','4','--fast-list',src,dst],{stdio:['ignore','pipe','pipe']});
+  let ended=false,errOut='',abortReason=null,killAt=0;
+  const start=Date.now(),maxMs=options.timeoutMs??1200000;
+  child.stderr.on('data',b=>{if(errOut.length<8192)errOut+=b.toString().slice(0,8192-errOut.length)});
+  const timer=setInterval(()=>{
+   if(!abortReason){
+    try{options.heartbeat?.();if(options.cancelled?.())abortReason='CLOUD_SYNC_CANCELLED';else if(Date.now()-start>=maxMs)abortReason='CLOUD_SYNC_TIMEOUT'}catch(e){abortReason=reason(e)}
+    if(abortReason){child.kill('SIGTERM');killAt=Date.now()+5000}
+   }else if(killAt&&Date.now()>=killAt){child.kill('SIGKILL');killAt=0}
+  },1000);
+  const finish=(code)=>{
+   if(ended)return;ended=true;clearInterval(timer);
+   const ok=code===0&&!abortReason;
+   const detail={reason:ok?'RCLONE_SYNCED':abortReason??'RCLONE_FAILED',remote:dst,...(!ok&&errOut?{stderrTail:errOut.trim().slice(-200)}:{})};
+   try{log(db,null,'cloud-sync',ok?'OK':'FAILED',detail)}catch{}
+   resolve({ok,reason:detail.reason,payload:ok?{status:'CLOUD_SYNCED',remote:dst}:null});
+  };
+  child.once('error',()=>{abortReason??='RCLONE_SPAWN_FAILED';finish(1)});
+  child.once('close',code=>finish(code));
+ });
+}
 export async function archiveJob(db,c,configPath,options={}){
  const archive=await job(db,c,configPath,'archive/export.py','archive',options);
  if(!archive.ok)return {ok:false,archive,sync:null};
@@ -32,7 +58,12 @@ export async function archiveJob(db,c,configPath,options={}){
  if(c.driveSyncEnabled&&!options.skipSync){
   options.onSync?.();
   const sync=await job(db,c,configPath,'archive/sync.py','drive-sync',options);
-  return {ok:sync.ok,archive,sync};
+  if(!sync.ok)return {ok:false,archive,sync};
+  if(c.rcloneRemote){
+   const cloud=await rcloneJob(db,c,options);
+   return {ok:cloud.ok,archive,sync,cloud};
+  }
+  return {ok:true,archive,sync};
  }
  return {ok:true,archive,sync:null};
 }

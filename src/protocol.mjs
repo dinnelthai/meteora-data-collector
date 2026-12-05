@@ -24,6 +24,14 @@ export function feeState(pair){return {
  variable:fields(pair.v_parameters,['volatility_accumulator','volatility_reference','index_reference','last_update_timestamp']),
  lastUpdatedAtRaw:pair.last_updated_at.toString(),poolStatus:int(pair.status)
 }};
+export function probePoolBitmap(pool,result){
+ assert(Number.isSafeInteger(result?.context?.slot)&&Array.isArray(result.value)&&result.value.length===2&&result.value[0],'ACCOUNT_CONTEXT');
+ const pair=decode(result.value[0],'LbPair');
+ const ext=result.value[1]?decode(result.value[1],'BinArrayBitmapExtension'):null;
+ if(ext)assert(pk(ext.lb_pair)===pool,'BITMAP_POOL');
+ const indexes=bitmapIndexes(pair.bin_array_bitmap,ext?.positive_bin_array_bitmap??null,ext?.negative_bin_array_bitmap??null);
+ return {slot:result.context.slot,activeId:int(pair.active_id),binStep:int(pair.bin_step),poolStatus:int(pair.status),expectedBinArrays:indexes.length};
+}
 export function examine(pool,addresses,result){
  assert(Number.isSafeInteger(result?.context?.slot)&&Array.isArray(result.value)&&result.value.length===addresses.length,'ACCOUNT_CONTEXT');
  const map=new Map(addresses.map((a,i)=>[a,result.value[i]]));

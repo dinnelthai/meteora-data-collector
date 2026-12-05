@@ -177,3 +177,27 @@ test('URL credentials are converted into Basic Authorization header for Chainsta
   assert.equal(seenAuth,'Basic '+Buffer.from('user1:pass2').toString('base64'));
  }finally{db.close()}
 });
+
+test('stalled response body read times out and fails over without deadlocking queue',async()=>{
+ const db=openDb(':memory:');
+ try{
+  const c=baseConfig();
+  c.quotaDaily=200;c.quotaTotal=400;c.spacingMs=1;c.fallbackProviders[0].spacingMs=1;
+  const hosts=[];
+  const fetcher=async(url,init)=>{
+   const body=JSON.parse(init.body);
+   hosts.push(url.hostname);
+   if(url.hostname==='alchemy.example.com'){
+    return {ok:true,status:200,body:{getReader:()=>({read:()=>new Promise(()=>{}),cancel:async()=>{},releaseLock:()=>{}})}};
+   }
+   return okRes(body.id,888);
+  };
+  const rpc=rpcClient(db,c,'https://alchemy.example.com',fetcher,()=>{},{
+   fallbacks:[{...c.fallbackProviders[0],endpoint:'https://zan.example.com'}],
+   timeoutMs:50,bodyTimeoutMs:50,cooldownMs:60000
+  });
+  assert.equal(await rpc('getSlot',[]),888);
+  assert.equal(await rpc('getSlot',[]),888);
+  assert.deepEqual(hosts,['alchemy.example.com','zan.example.com','zan.example.com']);
+ }finally{db.close()}
+});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,closeSync,existsSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {remainingDayMs,retryDelay,actionFor,acquireLock,releaseExitedChild,heartbeatStale,atomicJson,readStatus,studyRoot,reportDir} from '../src/runtime.mjs';
+import {remainingDayMs,retryDelay,actionFor,acquireLock,releaseExitedChild,clearStaleLocks,heartbeatStale,atomicJson,readStatus,studyRoot,reportDir} from '../src/runtime.mjs';
 import {openDb,reserve,recordBudget} from '../src/core.mjs';
 import {buildReport} from '../src/report-core.mjs';
 import {reportJob} from '../src/report-lane.mjs';
@@ -71,4 +71,15 @@ test('reportJob publishes latest and checkpoint reports in an isolated read-only
   assert.equal(JSON.parse(readFileSync(latest,'utf8')).kind,'FORWARD_COLLECTION_ACCEPTANCE');
   assert.equal(JSON.parse(readFileSync(checkpoint,'utf8')).kind,'FORWARD_COLLECTION_ACCEPTANCE');
  }finally{rmSync(d,{recursive:true,force:true});for(const s of ['', '-wal', '-shm'])rmSync(dbPath+s,{force:true})}
+});
+test('clearStaleLocks removes dead-PID locks while preserving live-PID locks',()=>{
+ const d=mkdtempSync(join(tmpdir(),'collector-stale-'));try{
+  const dbPath=join(d,'collector.sqlite');
+  writeFileSync(dbPath+'.supervisor.lock',JSON.stringify({pid:99999999,owner:'dead'})+'\n');
+  writeFileSync(dbPath+'.collector.lock',JSON.stringify({pid:process.pid,owner:'alive'})+'\n');
+  const removed=clearStaleLocks(dbPath);
+  assert.deepEqual(removed,[dbPath+'.supervisor.lock']);
+  assert.equal(existsSync(dbPath+'.supervisor.lock'),false);
+  assert.equal(existsSync(dbPath+'.collector.lock'),true);
+ }finally{rmSync(d,{recursive:true,force:true})}
 });

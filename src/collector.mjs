@@ -10,12 +10,12 @@ export function snapshotSlot(anchor,last,slot){
  return last===slot?'DUPLICATE_SLOT':'NEW';
 }
 async function fetchAccounts(rpc,addresses,minContextSlot){
- if(addresses.length<=100)return rpc('getMultipleAccounts',[addresses,{encoding:'base64',commitment:'finalized',minContextSlot}]);
+ if(addresses.length<=100)return rpc('getMultipleAccounts',[addresses,{encoding:'base64',commitment:'finalized',minContextSlot}],{priority:true});
  const values=[],chunkSlots=[];
  let maxSlot=0,firstResult=null;
  for(let i=0;i<addresses.length;i+=100){
   const slice=addresses.slice(i,i+100);
-  const res=await rpc('getMultipleAccounts',[slice,{encoding:'base64',commitment:'finalized',minContextSlot:Math.max(minContextSlot,maxSlot)}]);
+  const res=await rpc('getMultipleAccounts',[slice,{encoding:'base64',commitment:'finalized',minContextSlot:Math.max(minContextSlot,maxSlot)}],{priority:true});
   assert(Number.isSafeInteger(res?.context?.slot)&&Array.isArray(res.value)&&res.value.length===slice.length,'ACCOUNT_CONTEXT');
   if(!firstResult)firstResult=res;
   chunkSlots.push(res.context.slot);

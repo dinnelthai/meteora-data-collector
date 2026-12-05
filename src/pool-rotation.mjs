@@ -1,12 +1,68 @@
 // Dynamic pool membership, sharing the original collector's DB, RPC limiter and budget.
-import {assert,atomic,log,pause,reason} from './core.mjs';
-import {discoverPools,discoveryConfig} from './pool-discovery.mjs';
+import { gunzipSync } from 'node:zlib';
+import {assert,atomic,log,pause,reason,addr} from './core.mjs';
+import {discoverPools,discoveryConfig,pairKey} from './pool-discovery.mjs';
 import {decodePending} from './decode-lane.mjs';
 import {transactions} from './standard-window.mjs';
 import {batchTransactions} from './alchemy-batch.mjs';
 export const openIntervals=db=>db.prepare('SELECT * FROM pool_intervals WHERE exit_ms IS NULL ORDER BY id').all();
 export const allIntervals=db=>db.prepare('SELECT id,pool,entered_ms,anchor,exit_ms,exit_watermark,enter_reason,exit_reason FROM pool_intervals ORDER BY id').all();
-export function activeState(db){return openIntervals(db).map(r=>({pool:r.pool,enteredMs:r.entered_ms,coldStreak:r.cold_streak,lastObservedMs:r.last_observed_ms}))}
+function parseSeat(enterReason){
+ const m=typeof enterReason==='string'?/^STRATIFIED_(S[1-6])(?:_SNAPONLY)?$/.exec(enterReason):null;
+ return m?m[1]:null;
+}
+export function isSnapshotOnlyReason(enterReason){
+ return typeof enterReason==='string'&&enterReason.endsWith('_SNAPONLY');
+}
+function seatHoldHours(intervalId,seat,d){
+ if(!d)return undefined;
+ if(seat==='S1')return d.s1HoldHours>0?d.s1HoldHours:(d.maxHoldHours>0?d.maxHoldHours:undefined);
+ if(!(d.maxHoldHours>0))return undefined;
+ if(d.maxActive>=3&&d.maxHoldHours>=4&&intervalId<=d.maxActive){
+  if(seat==='S2'||intervalId===1)return d.maxHoldHours-1;
+  if(seat==='S6')return d.maxHoldHours-0.5;
+  if(seat==='S3'||intervalId===2)return d.maxHoldHours;
+  if(seat==='S4'||intervalId===3)return d.maxHoldHours+0.5;
+  if(seat==='S5')return d.maxHoldHours+1.5;
+ }
+ return d.maxHoldHours;
+}
+export function activeState(db,d=null,overheatStreaks=null){
+ return openIntervals(db).map(r=>{
+  const base={pool:r.pool,enteredMs:r.entered_ms,coldStreak:r.cold_streak,lastObservedMs:r.last_observed_ms};
+  if(!d)return base;
+  const seat=parseSeat(r.enter_reason);
+  if(seat)base.seat=seat;
+  const th=seatHoldHours(r.id,seat,d);
+  if(th!==undefined)base.targetHoldHours=th;
+  if(overheatStreaks?.has(r.pool))base.overheatStreak=overheatStreaks.get(r.pool);
+  return base;
+ });
+}
+export function studyHistory(db){
+ const visitedPools=new Set(db.prepare('SELECT DISTINCT pool FROM pool_intervals').all().map(r=>r.pool));
+ const visitedPairs=new Set();
+ const byPoolPair=new Map();
+ for(const r of db.prepare('SELECT pool,mint_x,mint_y FROM snapshot_metrics WHERE mint_x IS NOT NULL AND mint_y IS NOT NULL GROUP BY pool').all()){
+  if(addr(r.mint_x)&&addr(r.mint_y)){
+   const pk=pairKey(r.mint_x,r.mint_y);
+   byPoolPair.set(r.pool,pk);visitedPairs.add(pk);
+  }
+ }
+ for(const pool of visitedPools){
+  if(byPoolPair.has(pool))continue;
+  const idx=db.prepare('SELECT raw FROM indexed WHERE pool=? ORDER BY observed_ms DESC LIMIT 1').get(pool);
+  if(!idx?.raw)continue;
+  try{
+   const parsed=JSON.parse(gunzipSync(idx.raw));
+   if(addr(parsed?.token_x?.address)&&addr(parsed?.token_y?.address)){
+    const pk=pairKey(parsed.token_x.address,parsed.token_y.address);
+    byPoolPair.set(pool,pk);visitedPairs.add(pk);
+   }
+  }catch{}
+ }
+ return {visitedPools,visitedPairs,poolPairs:byPoolPair};
+}
 export function pendingWindow(db,pool){
  if(db.prepare("SELECT 1 FROM standard_windows WHERE pool=? AND status!='COMPLETE' LIMIT 1").get(pool))return 'standard';
  if(db.prepare("SELECT 1 FROM batch_windows WHERE pool=? AND status='PENDING' LIMIT 1").get(pool))return 'alchemy-batch';
@@ -21,7 +77,7 @@ export async function drainExistingWindow(db,rpc,pool,c){
  const mode=pendingWindow(db,pool);
  if(!mode)return false;
  assert(mode===(c.transactionMode??'standard'),'ROTATION_WINDOW_MODE');
- const bounds={...c,maxPages:Math.min(c.maxPages,2),maxTransactions:Math.min(c.maxTransactions,100)};
+ const bounds={...c,maxPages:Math.min(c.maxPages,5),maxTransactions:Math.min(c.maxTransactions,500)};
  await (mode==='alchemy-batch'?batchTransactions:transactions)(db,rpc,pool,bounds);
  return true;
 }
@@ -60,15 +116,18 @@ export function applyTransition(db,action,anchor,at,d){
  return atomic(db,()=>{
   if(action.type==='REPLACE'){
    assert(!d.pinned.includes(action.previousPool),'PINNED_ROTATION');
-   closePool(db,action.previousPool,at,action.reason);
+   closePool(db,action.previousPool,at,action.reason,action.reason==='SUSTAINED_OVERHEAT_POOL');
   }else assert(action.type==='ADD','POOL_ACTION');
-  addPool(db,action.pool,anchor,at,action.reason,d.maxActive);
+  const enterWhy=action.seat?'STRATIFIED_'+action.seat+(action.snapshotOnly?'_SNAPONLY':''):action.reason;
+  addPool(db,action.pool,anchor,at,enterWhy,d.maxActive);
  });
 }
 export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,discover=discoverPools,clock=Date.now,drainWindow=drainExistingWindow,onState}){
  const d=discoveryConfig(c);
+ const overheatStreaks=new Map();
+ const probeCache=new Map();
  // Reattach persisted memberships before discovering replacements.
- for(const p of openIntervals(db))startPool(p.pool);
+ for(const p of openIntervals(db))startPool(p.pool,{snapshotOnly:isSnapshotOnlyReason(p.enter_reason)});
  while(running()){
   onState?.({state:'RUNNING',lastAttemptAt:clock()});
   try{
@@ -78,8 +137,20 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
     applyTransition(db,{type:'ADD',pool,reason:'PINNED'},anchor,clock(),d);startPool(pool);
    }
    if(!running())break;
+   if(d.selectionMode==='stratified'){
+    const headSlot=db.prepare('SELECT max(slot) AS slot FROM snapshots').get()?.slot??0;
+    for(const open of openIntervals(db)){
+     const win=db.prepare("SELECT lower_slot FROM standard_windows WHERE pool=? AND status!='COMPLETE' LIMIT 1").get(open.pool);
+     if(win&&headSlot>0&&headSlot-win.lower_slot>18000)overheatStreaks.set(open.pool,(overheatStreaks.get(open.pool)??0)+1);
+     else overheatStreaks.set(open.pool,0);
+    }
+   }
    let report;
-   try{report=await discover(c,activeState(db),{now:clock()})}
+   try{
+    const curActive=d.selectionMode==='stratified'?activeState(db,d,overheatStreaks):activeState(db);
+    const history=d.selectionMode==='stratified'?studyHistory(db):null;
+    report=await discover(c,curActive,{now:clock(),rpc:d.selectionMode==='stratified'?rpc:null,history,probeCache});
+   }
    catch(e){
     // A failed observation breaks a consecutive-cold sequence.
     db.prepare('UPDATE pool_intervals SET cold_streak=0,last_observed_ms=NULL WHERE exit_ms IS NULL').run();
@@ -88,7 +159,7 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
    if(!running())break;
    atomic(db,()=>{
     for(const p of report.plan.observedActive)db.prepare('UPDATE pool_intervals SET cold_streak=?,last_observed_ms=? WHERE pool=? AND exit_ms IS NULL').run(p.coldStreak,p.lastObservedMs,p.pool);
-    log(db,null,'rotation','DISCOVERY',{candidates:report.candidates.length,missingActive:report.missingActive,actions:report.plan.actions});
+    log(db,null,'rotation','DISCOVERY',{candidates:report.candidates.length,probed:report.probed?.length??0,missingActive:report.missingActive,actions:report.plan.actions});
    });
    onState?.({state:'IDLE',failures:0,lastSuccessAt:clock(),lastError:null});
    for(const action of report.plan.actions){
@@ -102,12 +173,14 @@ export async function rotatePools({db,c,rpc,startPool,stopPool,running,handle,di
      if(!running())break;
      if(old&&pendingWindow(db,old))await drainWindow(db,rpc,old,c);
      if(!running())break;
-     if(old&&hasPending(db,old)){log(db,old,'rotation','DEFERRED',{reason:'POOL_PENDING_WINDOW'});continue}
+     if(old&&hasPending(db,old)&&action.reason!=='SUSTAINED_OVERHEAT_POOL'){log(db,old,'rotation','DEFERRED',{reason:'POOL_PENDING_WINDOW'});continue}
      // Offline decode: retired pools have no decode lane after the transition.
      if(old&&!await drainCommittedDecode(db,old,running))break;
      const anchor=await rpc('getSlot',[{commitment:'finalized'}]);
      if(!running())break;
-     applyTransition(db,action,anchor,clock(),d);applied=true;startPool(action.pool);
+     applyTransition(db,action,anchor,clock(),d);applied=true;
+     if(old)overheatStreaks.delete(old);
+     startPool(action.pool,{snapshotOnly:!!action.snapshotOnly});
     }catch(e){const r=reason(e);onState?.({state:'FAILED',lastError:r});log(db,action.pool,'rotation','FAILED',{reason:r});handle(r)}
     finally{if(old&&!applied&&running())startPool(old)}
    }
